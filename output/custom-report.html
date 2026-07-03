@@ -31,6 +31,21 @@
 </section>
 
 <section class="report-section">
+<h2>Data Quality Audit</h2>
+<p>The import step records assumptions and guardrails before the CSV reaches SQLite, so silent cleanup stays visible.</p>
+<table><thead><tr><th>check</th><th>value</th><th>status</th><th>detail</th></tr></thead><tbody><tr><td>Rows loaded</td><td>18</td><td>info</td><td>Input rows found after the header.</td></tr>
+<tr><td>Rows retained</td><td>18</td><td>ok</td><td>Rows used in the analysis after date parsing.</td></tr>
+<tr><td>Rows dropped for invalid dates</td><td>0</td><td>ok</td><td>Rows without a parseable date are excluded.</td></tr>
+<tr><td>Usage mode</td><td>Tiered kWh columns supplied</td><td>ok</td><td>Explains whether the analysis used supplied time-of-use tiers or estimated them from totals.</td></tr>
+<tr><td>Date coverage</td><td>154 days</td><td>info</td><td>Inclusive first-to-last date span for retained rows.</td></tr>
+<tr><td>Households</td><td>8</td><td>info</td><td>Distinct household or account identifiers after blank values become Unknown.</td></tr>
+<tr><td>Bill coverage</td><td>18/18 rows</td><td>ok</td><td>Rows with usable estimated_bill values.</td></tr>
+<tr><td>Duplicate day-household rows</td><td>0</td><td>ok</td><td>Repeated readings for the same household and date; keep them only when they are intentional sub-meter rows.</td></tr>
+<tr><td>Negative energy values clipped</td><td>0</td><td>ok</td><td>Energy values below zero are set to zero before import.</td></tr>
+<tr><td>Negative bill values ignored</td><td>0</td><td>ok</td><td>Negative bills are treated as missing values.</td></tr></tbody></table>
+</section>
+
+<section class="report-section">
 <h2>Monthly Demand</h2>
 <div class="figure"><img src="figures/user_monthly_usage.png" alt="Monthly grid import and solar export chart"></div>
 <table><thead><tr><th>month</th><th>grid_import_kwh</th><th>solar_export_kwh</th><th>consumed_kwh</th><th>peak_kwh</th><th>shoulder_kwh</th><th>offpeak_kwh</th><th>estimated_bill</th><th>month_over_month_import_kwh</th></tr></thead><tbody><tr><td>2025-01</td><td>45.9</td><td>11.9</td><td>50.9</td><td>22.5</td><td>17.7</td><td>10.7</td><td>17.42</td><td>NA</td></tr>

@@ -26,7 +26,9 @@ parse_cli_args <- function() {
       "Custom CSV columns:\n",
       "  day or date\n",
       "  grid_import_kwh or total_kwh, or peak_kwh/shoulder_kwh/offpeak_kwh\n",
-      "  optional: household_id, neighbourhood, solar_export_kwh, estimated_bill\n",
+      "  optional: household_id, neighbourhood, solar_export_kwh, estimated_bill\n\n",
+      "Outputs:\n",
+      "  output/tables/user_input_audit.csv records dropped rows, inferred fields, and value guardrails.\n",
       sep = ""
     )
     quit(save = "no", status = 0)
@@ -166,6 +168,84 @@ column_or_default <- function(data, column, default) {
   data[[column]]
 }
 
+build_user_audit <- function(
+  raw_rows,
+  retained_rows,
+  dropped_date_rows,
+  has_tiered_usage,
+  negative_energy_values,
+  negative_bill_values,
+  bill,
+  household,
+  dates
+) {
+  date_range_days <- if (length(dates) == 0) {
+    0L
+  } else {
+    as.integer(max(dates) - min(dates)) + 1L
+  }
+  bill_rows <- sum(!is.na(bill))
+  missing_bill_rows <- retained_rows - bill_rows
+  duplicate_day_households <- sum(duplicated(paste(dates, household, sep = "::")))
+  usage_mode <- if (has_tiered_usage) {
+    "Tiered kWh columns supplied"
+  } else {
+    "Total/grid kWh split into peak, shoulder, and off-peak"
+  }
+
+  data.frame(
+    check = c(
+      "Rows loaded",
+      "Rows retained",
+      "Rows dropped for invalid dates",
+      "Usage mode",
+      "Date coverage",
+      "Households",
+      "Bill coverage",
+      "Duplicate day-household rows",
+      "Negative energy values clipped",
+      "Negative bill values ignored"
+    ),
+    value = c(
+      raw_rows,
+      retained_rows,
+      dropped_date_rows,
+      usage_mode,
+      paste(date_range_days, "days"),
+      length(unique(household)),
+      paste0(bill_rows, "/", retained_rows, " rows"),
+      duplicate_day_households,
+      negative_energy_values,
+      negative_bill_values
+    ),
+    status = c(
+      "info",
+      ifelse(retained_rows == raw_rows, "ok", "review"),
+      ifelse(dropped_date_rows == 0, "ok", "review"),
+      ifelse(has_tiered_usage, "ok", "inferred"),
+      "info",
+      "info",
+      ifelse(missing_bill_rows == 0, "ok", "partial"),
+      ifelse(duplicate_day_households == 0, "ok", "review"),
+      ifelse(negative_energy_values == 0, "ok", "clipped"),
+      ifelse(negative_bill_values == 0, "ok", "ignored")
+    ),
+    detail = c(
+      "Input rows found after the header.",
+      "Rows used in the analysis after date parsing.",
+      "Rows without a parseable date are excluded.",
+      "Explains whether the analysis used supplied time-of-use tiers or estimated them from totals.",
+      "Inclusive first-to-last date span for retained rows.",
+      "Distinct household or account identifiers after blank values become Unknown.",
+      "Rows with usable estimated_bill values.",
+      "Repeated readings for the same household and date; keep them only when they are intentional sub-meter rows.",
+      "Energy values below zero are set to zero before import.",
+      "Negative bills are treated as missing values."
+    ),
+    stringsAsFactors = FALSE
+  )
+}
+
 normalise_user_csv <- function(input_path) {
   raw <- read.csv(
     input_path,
@@ -177,6 +257,7 @@ normalise_user_csv <- function(input_path) {
     stop("The input CSV has no data rows.", call. = FALSE)
   }
 
+  raw_rows <- nrow(raw)
   headers <- normalise_column_name(names(raw))
   columns <- list(
     day = find_column(headers, c("day", "date", "reading_date", "timestamp", "meter_date")),
@@ -203,6 +284,7 @@ normalise_user_csv <- function(input_path) {
 
   dates <- parse_user_dates(raw[[columns$day]])
   valid_rows <- !is.na(dates)
+  dropped_date_rows <- sum(!valid_rows)
   if (!any(valid_rows)) {
     stop("No valid dates were found in the input CSV.", call. = FALSE)
   }
@@ -239,7 +321,16 @@ normalise_user_csv <- function(input_path) {
   household[trimws(household) == ""] <- "Unknown"
   neighbourhood[trimws(neighbourhood) == ""] <- "Ungrouped"
 
-  data.frame(
+  negative_energy_values <- sum(c(peak, shoulder, offpeak, solar, grid) < 0, na.rm = TRUE)
+  negative_bill_values <- sum(!is.na(bill) & bill < 0)
+  peak <- pmax(0, peak)
+  shoulder <- pmax(0, shoulder)
+  offpeak <- pmax(0, offpeak)
+  solar <- pmax(0, solar)
+  grid <- pmax(0, grid)
+  bill[!is.na(bill) & bill < 0] <- NA_real_
+
+  normalised <- data.frame(
     day = format(dates, "%Y-%m-%d"),
     household_id = household,
     neighbourhood = neighbourhood,
@@ -251,6 +342,20 @@ normalise_user_csv <- function(input_path) {
     estimated_bill = round(bill, 4),
     stringsAsFactors = FALSE
   )
+
+  attr(normalised, "audit") <- build_user_audit(
+    raw_rows = raw_rows,
+    retained_rows = nrow(normalised),
+    dropped_date_rows = dropped_date_rows,
+    has_tiered_usage = has_tiered_usage,
+    negative_energy_values = negative_energy_values,
+    negative_bill_values = negative_bill_values,
+    bill = bill,
+    household = household,
+    dates = dates
+  )
+
+  normalised
 }
 
 write_table <- function(data, path) {
@@ -266,6 +371,10 @@ number <- function(x, digits = 1) {
   format(round(x, digits), big.mark = ",", nsmall = digits, trim = TRUE)
 }
 
+percent <- function(x, digits = 1) {
+  paste0(number(x, digits), "%")
+}
+
 html_escape <- function(x) {
   x <- gsub("&", "&amp;", x, fixed = TRUE)
   x <- gsub("<", "&lt;", x, fixed = TRUE)
@@ -276,6 +385,11 @@ html_escape <- function(x) {
 
 data_frame_to_html <- function(data, limit = 8) {
   data <- head(data, limit)
+
+  if (nrow(data) == 0) {
+    return("<p class=\"empty-note\">No rows to display.</p>")
+  }
+
   header <- paste0("<th>", html_escape(names(data)), "</th>", collapse = "")
   rows <- apply(data, 1, function(row) {
     paste0("<tr>", paste0("<td>", html_escape(as.character(row)), "</td>", collapse = ""), "</tr>")
@@ -449,7 +563,7 @@ plot_user_group_summary <- function(groups, path) {
   grid(nx = NA, ny = NULL, col = "#d9d9d9")
 }
 
-write_uploaded_report <- function(monthly, groups, load_mix, quality, path) {
+write_uploaded_report <- function(monthly, groups, load_mix, quality, audit, path) {
   total_bill <- if (all(is.na(monthly$estimated_bill))) {
     NA_real_
   } else {
@@ -486,9 +600,17 @@ write_uploaded_report <- function(monthly, groups, load_mix, quality, path) {
 <ul class=\"insight-list\">
 <li>Highest grid import month: ", html_escape(highest_month$month), " at ", number(highest_month$grid_import_kwh, 1), " kWh.</li>
 <li>Top grid import group: ", html_escape(top_group$neighbourhood), " at ", number(top_group$grid_import_kwh, 1), " kWh.</li>
-<li>Solar exports equal ", number(quality$solar_export_pct, 1), "% of recorded consumption.</li>
-<li>Peak usage is ", number(quality$peak_share_pct, 1), "% of recorded consumption.</li>
+<li>Solar exports equal ", percent(quality$solar_export_pct, 1), " of recorded consumption.</li>
+<li>Peak usage is ", percent(quality$peak_share_pct, 1), " of recorded consumption.</li>
 </ul>
+</section>
+
+<section class=\"report-section\">
+<h2>Data Quality Audit</h2>
+<p>The import step records assumptions and guardrails before the CSV reaches SQLite, so silent cleanup stays visible.</p>
+",
+    data_frame_to_html(audit, 12),
+    "
 </section>
 
 <section class=\"report-section\">
@@ -658,6 +780,10 @@ run_custom_analysis <- function(root, sqlite, input_path, output_path) {
   }
 
   normalised <- normalise_user_csv(input_path)
+  audit <- attr(normalised, "audit")
+  if (is.null(audit)) {
+    audit <- data.frame()
+  }
   write.csv(normalised, normalised_csv, row.names = FALSE, na = "")
   message("Normalised input rows: ", nrow(normalised))
 
@@ -676,6 +802,7 @@ run_custom_analysis <- function(root, sqlite, input_path, output_path) {
   for (name in names(tables)) {
     write_table(tables[[name]], file.path(table_dir, paste0(name, ".csv")))
   }
+  write_table(audit, file.path(table_dir, "user_input_audit.csv"))
 
   plot_monthly_usage(tables$user_monthly_usage, file.path(figure_dir, "user_monthly_usage.png"))
   plot_user_group_summary(tables$user_group_summary, file.path(figure_dir, "user_group_summary.png"))
@@ -686,6 +813,7 @@ run_custom_analysis <- function(root, sqlite, input_path, output_path) {
     groups = tables$user_group_summary,
     load_mix = tables$user_load_mix,
     quality = tables$user_quality[1, ],
+    audit = audit,
     path = output_path
   )
 
