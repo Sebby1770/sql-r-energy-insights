@@ -12,3 +12,4 @@ data/user_*.csv
 # Local scratch files
 *.log
 tmp/
+.vercel

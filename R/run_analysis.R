@@ -363,6 +363,26 @@ write_table <- function(data, path) {
   message("Wrote table: ", path)
 }
 
+copy_report_assets <- function(root, output_dir) {
+  asset_dir <- file.path(output_dir, "assets")
+  dir.create(asset_dir, recursive = TRUE, showWarnings = FALSE)
+
+  for (asset in c("studio.css", "studio.js")) {
+    source <- file.path(root, "assets", asset)
+    target <- file.path(asset_dir, asset)
+    if (file.exists(source)) {
+      file.copy(source, target, overwrite = TRUE)
+      message("Copied asset: ", target)
+    }
+  }
+}
+
+publish_index <- function(report_path) {
+  index_path <- file.path(dirname(report_path), "index.html")
+  file.copy(report_path, index_path, overwrite = TRUE)
+  message("Published index: ", index_path)
+}
+
 money <- function(x) {
   paste0("$", format(round(x, 2), big.mark = ",", nsmall = 2, trim = TRUE))
 }
@@ -579,7 +599,7 @@ write_uploaded_report <- function(monthly, groups, load_mix, quality, audit, pat
 <meta charset=\"utf-8\">
 <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">
 <title>", APP_TITLE, "</title>
-<link rel=\"stylesheet\" href=\"../assets/studio.css\">
+<link rel=\"stylesheet\" href=\"assets/studio.css\">
 </head>
 <body>
 <header>
@@ -660,7 +680,7 @@ write_report <- function(monthly, efficiency, plans, load_mix, path) {
 <meta charset=\"utf-8\">
 <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">
 <title>", APP_TITLE, "</title>
-<link rel=\"stylesheet\" href=\"../assets/studio.css\">
+<link rel=\"stylesheet\" href=\"assets/studio.css\">
 </head>
 <body>
 <header>
@@ -738,7 +758,7 @@ write_report <- function(monthly, efficiency, plans, load_mix, path) {
     data_frame_to_html(efficiency, 10),
     "
 </main>
-<script src=\"../assets/studio.js\"></script>
+<script src=\"assets/studio.js\"></script>
 </body>
 </html>"
   )
@@ -774,6 +794,7 @@ run_custom_analysis <- function(root, sqlite, input_path, output_path) {
   dir.create(output_dir, recursive = TRUE, showWarnings = FALSE)
   dir.create(table_dir, recursive = TRUE, showWarnings = FALSE)
   dir.create(figure_dir, recursive = TRUE, showWarnings = FALSE)
+  copy_report_assets(root, output_dir)
 
   if (file.exists(db_path)) {
     unlink(db_path)
@@ -842,6 +863,7 @@ main <- function() {
   dir.create(data_dir, recursive = TRUE, showWarnings = FALSE)
   dir.create(table_dir, recursive = TRUE, showWarnings = FALSE)
   dir.create(figure_dir, recursive = TRUE, showWarnings = FALSE)
+  copy_report_assets(root, file.path(root, "output"))
 
   if (file.exists(db_path)) {
     unlink(db_path)
@@ -875,6 +897,7 @@ main <- function() {
     load_mix = tables$neighbourhood_load_mix,
     path = file.path(root, "output", "report.html")
   )
+  publish_index(file.path(root, "output", "report.html"))
 
   message("Done. Open output/report.html to view the report.")
 }
