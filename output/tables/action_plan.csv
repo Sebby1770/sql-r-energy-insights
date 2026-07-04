@@ -1,0 +1,6 @@
+"priority","signal","recommendation","impact"
+"High","Flex Saver has the lowest modelled average daily bill","Use this plan as the first tariff benchmark for households with similar peak-share exposure.","Creates a concrete plan-switching shortlist."
+"High","2025-08 has the highest grid import","Investigate weather and appliance patterns for the high-demand month before broad retrofits.","Avoids overfitting recommendations to annual averages."
+"Medium","Harbourview has the largest estimated annual bill","Prioritize this neighbourhood for targeted demand-response outreach.","Directs program effort toward the highest-cost segment."
+"Medium","Solar export offsets 37.1% of measured energy flow","Model self-consumption improvements before adding new generation.","Improves economics of existing solar assets."
+"Low","Household 12 is the current efficiency benchmark","Use this profile as the comparison target for higher-use households.","Turns the best performer into an internal benchmark."

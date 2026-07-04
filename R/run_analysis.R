@@ -422,6 +422,122 @@ data_frame_to_html <- function(data, limit = 8) {
   )
 }
 
+action_row <- function(priority, signal, recommendation, impact) {
+  data.frame(
+    priority = priority,
+    signal = signal,
+    recommendation = recommendation,
+    impact = impact,
+    stringsAsFactors = FALSE
+  )
+}
+
+build_action_plan <- function(monthly, groups, quality, audit = data.frame()) {
+  plan <- list()
+  avg_monthly_import <- mean(monthly$grid_import_kwh)
+  highest_month <- monthly[order(monthly$grid_import_kwh, decreasing = TRUE), ][1, ]
+  top_group <- groups[order(groups$grid_import_kwh, decreasing = TRUE), ][1, ]
+  group_share <- 100 * top_group$grid_import_kwh / max(sum(groups$grid_import_kwh), 1)
+
+  if (!is.na(quality$peak_share_pct) && quality$peak_share_pct >= 40) {
+    plan <- append(plan, list(action_row(
+      "High",
+      paste("Peak load is", percent(quality$peak_share_pct, 1), "of consumption"),
+      "Move flexible loads such as EV charging, dishwashers, and laundry away from peak windows.",
+      "Cuts exposure to the most expensive usage band."
+    )))
+  }
+
+  if (!is.na(quality$solar_export_pct) && quality$solar_export_pct >= 18) {
+    plan <- append(plan, list(action_row(
+      "Medium",
+      paste("Solar export is", percent(quality$solar_export_pct, 1), "of consumption"),
+      "Shift daytime devices into solar hours or model a battery/export tariff comparison.",
+      "Turns exported generation into avoided grid import."
+    )))
+  }
+
+  if (highest_month$grid_import_kwh >= avg_monthly_import * 1.25) {
+    plan <- append(plan, list(action_row(
+      "High",
+      paste(highest_month$month, "is", number(highest_month$grid_import_kwh / avg_monthly_import, 1), "x the monthly average"),
+      "Inspect seasonal heating/cooling, occupancy, and tariff changes for this month.",
+      "Targets the biggest demand spike first."
+    )))
+  }
+
+  if (group_share >= 35) {
+    plan <- append(plan, list(action_row(
+      "Medium",
+      paste(top_group$neighbourhood, "accounts for", percent(group_share, 1), "of grid import"),
+      "Prioritize this group for appliance audits, solar self-consumption checks, or demand response pilots.",
+      "Focuses follow-up work where the portfolio signal is strongest."
+    )))
+  }
+
+  if (nrow(audit) > 0 && any(audit$status %in% c("review", "partial", "clipped", "ignored", "inferred"))) {
+    plan <- append(plan, list(action_row(
+      "Medium",
+      "Import audit found assumptions or cleanup",
+      "Review the Data Quality Audit before comparing sites or making cost decisions.",
+      "Prevents data-shape issues from becoming false recommendations."
+    )))
+  }
+
+  if (length(plan) == 0) {
+    plan <- list(action_row(
+      "Low",
+      "No major demand or quality warning crossed the default thresholds",
+      "Keep collecting bills and compare this file against the next billing period.",
+      "Builds a baseline for trend detection."
+    ))
+  }
+
+  do.call(rbind, plan)
+}
+
+build_demo_action_plan <- function(monthly, efficiency, plans, load_mix) {
+  total_import <- sum(monthly$grid_import_kwh)
+  total_solar <- sum(monthly$solar_export_kwh)
+  best_plan <- plans[order(plans$avg_daily_bill), ][1, ]
+  highest_month <- monthly[order(monthly$grid_import_kwh, decreasing = TRUE), ][1, ]
+  top_neighbourhood <- load_mix[order(load_mix$estimated_bill, decreasing = TRUE), ][1, ]
+  best_household <- efficiency[order(efficiency$efficiency_rank), ][1, ]
+
+  do.call(rbind, list(
+    action_row(
+      "High",
+      paste(best_plan$plan_name, "has the lowest modelled average daily bill"),
+      "Use this plan as the first tariff benchmark for households with similar peak-share exposure.",
+      "Creates a concrete plan-switching shortlist."
+    ),
+    action_row(
+      "High",
+      paste(highest_month$month, "has the highest grid import"),
+      "Investigate weather and appliance patterns for the high-demand month before broad retrofits.",
+      "Avoids overfitting recommendations to annual averages."
+    ),
+    action_row(
+      "Medium",
+      paste(top_neighbourhood$neighbourhood, "has the largest estimated annual bill"),
+      "Prioritize this neighbourhood for targeted demand-response outreach.",
+      "Directs program effort toward the highest-cost segment."
+    ),
+    action_row(
+      "Medium",
+      paste("Solar export offsets", percent(100 * total_solar / max(total_import + total_solar, 1), 1), "of measured energy flow"),
+      "Model self-consumption improvements before adding new generation.",
+      "Improves economics of existing solar assets."
+    ),
+    action_row(
+      "Low",
+      paste("Household", best_household$household_id, "is the current efficiency benchmark"),
+      "Use this profile as the comparison target for higher-use households.",
+      "Turns the best performer into an internal benchmark."
+    )
+  ))
+}
+
 plot_monthly_usage <- function(monthly, path) {
   png(path, width = 1100, height = 720, res = 130)
   old_par <- par(mar = c(5, 5, 4, 5) + 0.1)
@@ -635,7 +751,7 @@ render_recommendation_cards <- function(recommendations) {
   paste0("<ul class=\"insight-list\">", paste(cards, collapse = ""), "</ul>")
 }
 
-write_uploaded_report <- function(monthly, groups, load_mix, quality, audit, anomalies, recommendations, path) {
+write_uploaded_report <- function(monthly, groups, load_mix, quality, audit, anomalies, recommendations, action_plan, path) {
   total_bill <- if (all(is.na(monthly$estimated_bill))) {
     NA_real_
   } else {
@@ -675,6 +791,14 @@ write_uploaded_report <- function(monthly, groups, load_mix, quality, audit, ano
 <li>Solar exports equal ", percent(quality$solar_export_pct, 1), " of recorded consumption.</li>
 <li>Peak usage is ", percent(quality$peak_share_pct, 1), " of recorded consumption.</li>
 </ul>
+</section>
+
+<section class=\"report-section\">
+<h2>Action Plan</h2>
+<p>Ranked follow-up ideas generated from the strongest demand, cost, solar, and data-quality signals.</p>
+",
+    data_frame_to_html(action_plan, 8),
+    "
 </section>
 
 <section class=\"report-section\">
@@ -732,7 +856,7 @@ write_uploaded_report <- function(monthly, groups, load_mix, quality, audit, ano
   message("Wrote custom report: ", path)
 }
 
-write_report <- function(monthly, efficiency, plans, load_mix, path) {
+write_report <- function(monthly, efficiency, plans, load_mix, action_plan, path) {
   total_import <- sum(monthly$grid_import_kwh)
   total_solar <- sum(monthly$solar_export_kwh)
   total_bill <- sum(monthly$estimated_bill)
@@ -776,6 +900,8 @@ write_report <- function(monthly, efficiency, plans, load_mix, path) {
 <div class=\"metrics\" id=\"personal-metrics\"></div>
 <h3>Signals</h3>
 <ul class=\"insight-list\" id=\"personal-insights\"></ul>
+<h3>Action Plan</h3>
+<div class=\"action-plan\" id=\"action-plan\"></div>
 <div class=\"results-grid\">
 <div>
 <h3>Monthly Demand</h3>
@@ -812,6 +938,11 @@ write_report <- function(monthly, efficiency, plans, load_mix, path) {
 <div class=\"figure\"><img src=\"figures/monthly_usage.png\" alt=\"Monthly grid import and solar export chart\"></div>
 ",
     data_frame_to_html(monthly, 12),
+    "
+<h2>Recommended Actions</h2>
+<p>These ranked follow-ups turn the demo portfolio into a practical audit queue.</p>
+",
+    data_frame_to_html(action_plan, 8),
     "
 <h2>Plan Comparison</h2>
 <p>", html_escape(best_plan$plan_name), " has the lowest average daily bill in this synthetic portfolio. The comparison also tracks peak-share exposure and solar export share by plan.</p>
@@ -895,11 +1026,18 @@ run_custom_analysis <- function(root, sqlite, input_path, output_path) {
   )
 
   tables <- lapply(query_files, function(path) query_to_frame(sqlite, db_path, path))
+  action_plan <- build_action_plan(
+    monthly = tables$user_monthly_usage,
+    groups = tables$user_group_summary,
+    quality = tables$user_quality[1, ],
+    audit = audit
+  )
 
   for (name in names(tables)) {
     write_table(tables[[name]], file.path(table_dir, paste0(name, ".csv")))
   }
   write_table(audit, file.path(table_dir, "user_input_audit.csv"))
+  write_table(action_plan, file.path(table_dir, "user_action_plan.csv"))
 
   plot_monthly_usage(tables$user_monthly_usage, file.path(figure_dir, "user_monthly_usage.png"))
   plot_user_group_summary(tables$user_group_summary, file.path(figure_dir, "user_group_summary.png"))
@@ -914,6 +1052,7 @@ run_custom_analysis <- function(root, sqlite, input_path, output_path) {
     audit = audit,
     anomalies = tables$user_anomalies,
     recommendations = tables$user_savings_opportunities,
+    action_plan = action_plan,
     path = output_path
   )
 
@@ -959,10 +1098,17 @@ main <- function() {
   )
 
   tables <- lapply(query_files, function(path) query_to_frame(sqlite, db_path, path))
+  action_plan <- build_demo_action_plan(
+    monthly = tables$monthly_usage,
+    efficiency = tables$household_efficiency,
+    plans = tables$plan_comparison,
+    load_mix = tables$neighbourhood_load_mix
+  )
 
   for (name in names(tables)) {
     write_table(tables[[name]], file.path(table_dir, paste0(name, ".csv")))
   }
+  write_table(action_plan, file.path(table_dir, "action_plan.csv"))
 
   plot_monthly_usage(tables$monthly_usage, file.path(figure_dir, "monthly_usage.png"))
   plot_plan_comparison(tables$plan_comparison, file.path(figure_dir, "plan_comparison.png"))
@@ -974,6 +1120,7 @@ main <- function() {
     efficiency = tables$household_efficiency,
     plans = tables$plan_comparison,
     load_mix = tables$neighbourhood_load_mix,
+    action_plan = action_plan,
     path = file.path(root, "output", "report.html")
   )
   publish_index(file.path(root, "output", "report.html"))
