@@ -1,0 +1,4 @@
+"priority","signal","recommendation","impact"
+"High","Peak load is 42.3% of consumption","Move flexible loads such as EV charging, dishwashers, and laundry away from peak windows.","Cuts exposure to the most expensive usage band."
+"Medium","Solar export is 20.4% of consumption","Shift daytime devices into solar hours or model a battery/export tariff comparison.","Turns exported generation into avoided grid import."
+"High","2025-06 is 1.4 x the monthly average","Inspect seasonal heating/cooling, occupancy, and tariff changes for this month.","Targets the biggest demand spike first."

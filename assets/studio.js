@@ -328,6 +328,74 @@
     ];
   }
 
+  function makeActionPlan(analysis) {
+    const monthly = analysis.monthly;
+    const groups = analysis.groups;
+    const totals = analysis.totals;
+    const highest = monthly.reduce((best, item) => (item.grid > best.grid ? item : best), monthly[0]);
+    const averageGrid = monthly.reduce((total, item) => total + item.grid, 0) / Math.max(monthly.length, 1);
+    const topGroup = groups[0];
+    const groupTotal = groups.reduce((total, group) => total + group.grid, 0);
+    const groupShare = topGroup && groupTotal > 0 ? (topGroup.grid / groupTotal) * 100 : 0;
+    const peakShare = totals.consumed > 0 ? (totals.peak / totals.consumed) * 100 : 0;
+    const solarShare = totals.consumed > 0 ? (totals.solar / totals.consumed) * 100 : 0;
+    const plan = [];
+
+    if (peakShare >= 40) {
+      plan.push({
+        priority: "High",
+        signal: `Peak load is ${formatNumber(peakShare)}% of consumption`,
+        action: "Move flexible loads away from peak windows before changing tariffs.",
+        impact: "Targets the most expensive usage band first."
+      });
+    }
+
+    if (highest && averageGrid > 0 && highest.grid >= averageGrid * 1.25) {
+      plan.push({
+        priority: "High",
+        signal: `${highest.key} is ${formatNumber(highest.grid / averageGrid, 1)}x the monthly average`,
+        action: "Check weather, occupancy, equipment, and billing changes for that spike.",
+        impact: "Keeps seasonal anomalies from steering every recommendation."
+      });
+    }
+
+    if (topGroup && groupShare >= 35) {
+      plan.push({
+        priority: "Medium",
+        signal: `${topGroup.key} drives ${formatNumber(groupShare)}% of grid import`,
+        action: "Prioritize this group for appliance audits or demand-response outreach.",
+        impact: "Focuses follow-up work where the portfolio signal is strongest."
+      });
+    }
+
+    if (solarShare >= 18) {
+      plan.push({
+        priority: "Medium",
+        signal: `Solar export is ${formatNumber(solarShare)}% of consumption`,
+        action: "Model self-consumption improvements before adding new generation.",
+        impact: "Turns exported generation into avoided grid import."
+      });
+    }
+
+    if (totals.bill !== null) {
+      plan.push({
+        priority: "Low",
+        signal: `${formatMoney(totals.bill)} in supplied bill data`,
+        action: "Compare this upload against the next billing period after any operational changes.",
+        impact: "Creates a measurable before-and-after baseline."
+      });
+    }
+
+    return plan.length > 0
+      ? plan
+      : [{
+          priority: "Low",
+          signal: "No major warning crossed the default thresholds",
+          action: "Keep collecting bills and compare against the next period.",
+          impact: "Builds a baseline for stronger trend detection."
+        }];
+  }
+
   function metric(label, value) {
     return `<div class="metric"><span>${escapeHtml(label)}</span><strong>${escapeHtml(value)}</strong></div>`;
   }
@@ -458,6 +526,19 @@
       .join("");
   }
 
+  function renderActionPlan(analysis) {
+    $("#action-plan").innerHTML = makeActionPlan(analysis)
+      .map((item) => `
+        <article class="action-card" data-priority="${escapeHtml(item.priority.toLowerCase())}">
+          <span>${escapeHtml(item.priority)}</span>
+          <strong>${escapeHtml(item.signal)}</strong>
+          <p>${escapeHtml(item.action)}</p>
+          <small>${escapeHtml(item.impact)}</small>
+        </article>
+      `)
+      .join("");
+  }
+
   function renderTable(container, rows, columns) {
     if (rows.length === 0) {
       container.innerHTML = "";
@@ -498,6 +579,7 @@
     $("#upload-status").textContent = `${label}: ${analysis.totals.records} records analysed.`;
     renderMetrics(analysis);
     renderInsights(analysis);
+    renderActionPlan(analysis);
     $("#monthly-chart").innerHTML = drawMonthlyChart(analysis.monthly);
     $("#mix-chart").innerHTML = drawLoadMix(analysis.groups);
     $("#cost-chart").innerHTML = drawCostChart(analysis.monthly);
