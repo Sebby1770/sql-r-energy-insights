@@ -1,0 +1,2 @@
+-- Intentionally empty.
+-- Import normalized CSV rows through the app or SQL client after auth users exist.

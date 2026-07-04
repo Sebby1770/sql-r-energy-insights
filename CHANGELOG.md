@@ -12,6 +12,8 @@ All notable changes to GridScope Studio are documented in this file.
 - CSV import audit covering retained rows, invalid dates, bill coverage, duplicate readings, and inferred time-of-use assumptions.
 - Non-negative import guardrails that clip invalid energy values and ignore negative bill values before SQLite import.
 - Data Quality Audit section in generated custom reports.
+- Vercel static deployment configuration with copied report assets, a generated `output/index.html`, and browser security headers.
+- Optional Supabase local project and authenticated RLS migration for owner-scoped uploads and readings.
 - `Makefile` with `demo`, `custom`, `verify`, and `clean` targets.
 - GitHub Actions CI to run the R/SQLite pipeline and verify outputs.
 
