@@ -1,7 +1,7 @@
 #!/usr/bin/env Rscript
 
 APP_TITLE <- "GridScope Studio"
-VERSION <- "0.9.0"
+VERSION <- "1.0.0"
 
 # How a single total column is split when a file has no tier columns.
 ESTIMATED_TIER_SHARES <- list(peak = 0.44, shoulder = 0.34, offpeak = 0.22)
@@ -480,6 +480,9 @@ load_studio_workspace <- function(root, template_href = "../data/sample_energy_u
   html <- gsub("{{TARIFF_EXPORT}}", "0.08", html, fixed = TRUE)
   html <- gsub("{{TARIFF_SUPPLY}}", "1.10", html, fixed = TRUE)
   html <- gsub("{{TARIFF_GST}}", "0.10", html, fixed = TRUE)
+  html <- gsub("{{TARIFF_DEMAND}}", "0.00", html, fixed = TRUE)
+  html <- gsub("{{DEMAND_START}}", "15", html, fixed = TRUE)
+  html <- gsub("{{DEMAND_END}}", "21", html, fixed = TRUE)
   html
 }
 

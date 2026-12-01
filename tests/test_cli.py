@@ -232,3 +232,46 @@ def test_cli_bad_plans_file_is_a_clean_error(tmp_path, capsys):
     plans.write_text("[]", encoding="utf-8")
     assert main([str(SAMPLE), "--plans-file", str(plans)]) == 1
     assert "non-empty list of plans" in capsys.readouterr().err
+
+
+def test_cli_demand_ev_and_emissions_flags(tmp_path, capsys):
+    payload_path = tmp_path / "out.json"
+    code = main(
+        [
+            str(NEM12_SAMPLE),
+            "--tariff-demand",
+            "0.35",
+            "--demand-window",
+            "16-20",
+            "--ev-km",
+            "15000",
+            "--ev-kwh-per-100km",
+            "16",
+            "--state",
+            "sa",
+            "--json",
+            str(payload_path),
+        ]
+    )
+    assert code == 0
+    out = capsys.readouterr().out
+    assert "Demand      $" in out and "weekdays 16-20h" in out
+    assert "EV          15,000 km/yr: overnight $" in out
+    assert "(SA 0.21 kg/kWh)" in out
+    payload = json.loads(payload_path.read_text(encoding="utf-8"))
+    assert payload["demand"]["rate"] == pytest.approx(0.35)
+    assert (payload["demand"]["start"], payload["demand"]["end"]) == (16, 20)
+    assert payload["totals"]["demand_charge"] == pytest.approx(payload["demand"]["charge"])
+    assert payload["what_if_ev"]["kwh_per_100km"] == pytest.approx(16)
+    assert payload["emissions"]["state"] == "SA"
+
+
+def test_cli_demand_on_daily_data_explains_itself(capsys):
+    assert main([str(SAMPLE), "--tariff-demand", "0.3"]) == 0
+    assert "Demand      not billed: daily data has no time of day" in capsys.readouterr().out
+
+
+def test_cli_rejects_a_bad_demand_window(capsys):
+    with pytest.raises(SystemExit):
+        main([str(SAMPLE), "--demand-window", "evening"])
+    assert "--demand-window must look like 15-21" in capsys.readouterr().err

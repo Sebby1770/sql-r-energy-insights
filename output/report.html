@@ -8,7 +8,7 @@
 </head>
 <body>
 <header>
-<p class="eyebrow">GridScope 0.9.0</p>
+<p class="eyebrow">GridScope 1.0.0</p>
 <h1>GridScope Studio</h1>
 <p class="lede">Upload energy data, review clear charts, and spot cost and demand patterns without turning the page into a spreadsheet cave.</p>
 </header>
@@ -39,6 +39,7 @@
     <button id="export-csv" type="button" disabled>Export CSV</button>
     <button id="copy-summary" type="button" disabled>Copy summary</button>
     <button id="print-bill" type="button" disabled>Print bill</button>
+    <button id="share-scenario" type="button" disabled title="Copies a link with your tariff and what-if settings, never your data">Copy scenario link</button>
   </div>
   <div class="cluster">
     <button id="theme-toggle" data-theme-toggle type="button" aria-pressed="false">Daylight</button>
@@ -79,6 +80,14 @@
 <p class="chart-note" id="battery-note">Charges only from solar you would have exported; 90% round-trip efficiency. Add a cost for a payback estimate.</p>
 <p class="chart-note battery-saving" id="battery-saving" aria-live="polite">Move the slider to size a battery on this usage.</p>
 </div>
+<div class="peak-shift-tool ev-tool" id="ev-wrap">
+<label for="ev-km">If I add an EV driving <span id="ev-km-label">12,000 km</span> a year</label>
+<input id="ev-km" type="range" min="0" max="40000" value="12000" step="1000" aria-describedby="ev-note">
+<label class="battery-cost" for="ev-consumption">Consumption (kWh per 100 km)
+<input id="ev-consumption" type="number" inputmode="decimal" min="5" max="40" step="0.5" value="17" aria-describedby="ev-note"></label>
+<p class="chart-note" id="ev-note">One EV per household on a 7.2 kW charger: overnight at 01:00, solar-first soaking up export, or evening at 18:00 (peak on weekdays).</p>
+<ul class="ev-modes" id="ev-modes" aria-live="polite"></ul>
+</div>
 </div>
 <div class="plan-cards" id="plan-cards"></div>
 <p class="plan-switch-note" id="plan-switch-note" hidden></p>
@@ -101,6 +110,19 @@
 <input id="tou-toggle" type="checkbox">
 Apply NSW-style TOU from hour
 </label>
+<div class="tool-block">
+<label for="emissions-state">Grid (emissions)</label>
+<select id="emissions-state">
+<option value="NSW" selected>NSW</option>
+<option value="ACT">ACT</option>
+<option value="VIC">VIC</option>
+<option value="QLD">QLD</option>
+<option value="SA">SA</option>
+<option value="WA">WA (SWIS)</option>
+<option value="TAS">TAS</option>
+<option value="NT">NT</option>
+</select>
+</div>
 <label class="tool-block tou-toggle" for="dedupe-toggle">
 <input id="dedupe-toggle" type="checkbox">
 Merge duplicate household+day rows
@@ -114,12 +136,18 @@ Merge duplicate household+day rows
 <label>Export credit <input id="tariff-export" type="number" inputmode="decimal" min="0" step="0.01" value="0.08"></label>
 <label>Daily supply <input id="tariff-supply" type="number" inputmode="decimal" min="0" step="0.01" value="1.10"></label>
 <label>GST rate <input id="tariff-gst" type="number" inputmode="decimal" min="0" step="0.01" value="0.10"></label>
+<label>Demand ($/kW/day) <input id="tariff-demand" type="number" inputmode="decimal" min="0" step="0.01" value="0.00"></label>
+<label>Demand from (h) <input id="tariff-demand-start" type="number" inputmode="numeric" min="0" max="23" step="1" value="15"></label>
+<label>Demand to (h) <input id="tariff-demand-end" type="number" inputmode="numeric" min="1" max="24" step="1" value="21"></label>
 </fieldset>
 </div>
 
 <p class="bay">Bay 04 · Instruments</p>
 <div class="metrics" id="personal-metrics"></div>
 <div class="metrics" id="weekend-metrics"></div>
+<div class="metrics" id="emissions-metrics"></div>
+<p class="emissions-note chart-note" id="emissions-note" hidden></p>
+<p class="quality-callout" id="demand-callout" hidden></p>
 <p class="coverage-callout" id="coverage-callout" hidden></p>
 <p class="quality-callout" id="quality-callout" hidden></p>
 <div class="metrics compare-metrics" id="compare-metrics" hidden></div>

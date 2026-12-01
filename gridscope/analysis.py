@@ -53,7 +53,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any, Iterable, Mapping
 
-VERSION = "0.9.0"
+VERSION = "1.0.0"
 
 DEFAULT_TARIFF: dict[str, float] = {
     "peak": 0.40,
@@ -62,7 +62,40 @@ DEFAULT_TARIFF: dict[str, float] = {
     "export_credit": 0.08,
     "daily_supply": 1.10,
     "gst": 0.10,
+    # Demand tariffs bill the highest kW seen in a weekday window each month,
+    # per day of the month. 0 = no demand component (most flat/TOU plans).
+    "demand_rate": 0.0,
+    "demand_start": 15.0,
+    "demand_end": 21.0,
 }
+
+# Rate keys are clamped at >= 0; the demand window keys are hours of the day.
+DEMAND_WINDOW_KEYS = ("demand_start", "demand_end")
+
+# Scope 2 (location-based) grid factors, kg CO2-e per kWh, from the Australian
+# National Greenhouse Accounts Factors 2026 (DCCEEW), Table 1. The 2026 table
+# does not list the NT Darwin-Katherine grid, so NT uses the 2025 edition's 0.56.
+EMISSION_FACTORS: dict[str, float] = {
+    "NSW": 0.60,
+    "ACT": 0.60,
+    "VIC": 0.74,
+    "QLD": 0.65,
+    "SA": 0.21,
+    "WA": 0.45,
+    "TAS": 0.21,
+    "NT": 0.56,
+    "AUS": 0.59,
+}
+EMISSION_SOURCE = "NGA Factors 2026 (DCCEEW), scope 2; NT from the 2025 edition"
+DEFAULT_STATE = "NSW"
+
+DEFAULT_EV: dict[str, float] = {
+    "km_per_year": 12000.0,
+    "kwh_per_100km": 17.0,
+    "charger_kw": 7.2,
+}
+# Charging hours each EV mode is modelled at (tiered with the TOU windows).
+EV_MODE_HOURS = {"overnight": 1, "solar": 12, "evening": 18}
 
 DEFAULT_PLANS: list[dict[str, Any]] = [
     {
@@ -288,6 +321,9 @@ def coerce_tariff(tariff: Mapping[str, Any] | None = None) -> dict[str, float]:
         "export_credit": ("export_credit", "exportCredit", "export", "feed_in"),
         "daily_supply": ("daily_supply", "supply", "daily", "dailySupply"),
         "gst": ("gst", "gst_rate", "gstRate"),
+        "demand_rate": ("demand_rate", "demandRate", "demand"),
+        "demand_start": ("demand_start", "demandStart"),
+        "demand_end": ("demand_end", "demandEnd"),
     }
     for key, names in aliases.items():
         raw = None
@@ -298,7 +334,13 @@ def coerce_tariff(tariff: Mapping[str, Any] | None = None) -> dict[str, float]:
         parsed = to_number(raw if raw is not None else DEFAULT_TARIFF[key])
         if raw is None:
             parsed = DEFAULT_TARIFF[key]
-        result[key] = parsed if parsed >= 0 else 0.0
+        if key in DEMAND_WINDOW_KEYS:
+            result[key] = float(int(max(0.0, min(24.0, parsed))))
+        else:
+            result[key] = parsed if parsed >= 0 else 0.0
+    if result["demand_end"] <= result["demand_start"]:
+        result["demand_start"] = DEFAULT_TARIFF["demand_start"]
+        result["demand_end"] = DEFAULT_TARIFF["demand_end"]
     return result
 
 
@@ -606,6 +648,75 @@ def row_tariff_bill(row: Mapping[str, Any], tariff: Mapping[str, float]) -> floa
     )
 
 
+def demand_summary(
+    rows: Iterable[Mapping[str, Any]], tariff: Mapping[str, Any] | None = None
+) -> dict[str, Any]:
+    """Monthly peak demand in the weekday demand window, and its charge.
+
+    Each (household, day, hour) gets one kW figure: the highest interval demand
+    a NEM12 file recorded in that hour (``demand_kw``), or otherwise the hour's
+    total grid kWh (kWh over one hour = average kW). For every household and
+    calendar month, the highest weekday figure with demand_start <= hour <
+    demand_end is billed at ``demand_rate`` per kW per day of data that month.
+    Daily rows have no hour, so they cannot carry a demand charge.
+    """
+    rates = coerce_tariff(tariff)
+    start = int(rates["demand_start"])
+    end = int(rates["demand_end"])
+    hourly: dict[tuple[str, str, int], list[Any]] = {}
+    month_days: dict[tuple[str, str], set[str]] = {}
+    for row in rows:
+        household = str(row.get("household") or "Unknown")
+        day = str(row.get("day") or "")
+        month_days.setdefault((household, str(row.get("month") or day[:7])), set()).add(day)
+        hour = row.get("hour")
+        if hour is None:
+            continue
+        key = (household, day, int(hour))
+        entry = hourly.get(key)
+        if entry is None:
+            entry = [None, 0.0, str(row.get("weekday") or ""), str(row.get("month") or day[:7])]
+            hourly[key] = entry
+        demand = row.get("demand_kw")
+        if demand is not None:
+            entry[0] = float(demand) if entry[0] is None else max(entry[0], float(demand))
+        entry[1] += float(row.get("grid") or 0)
+
+    peaks: dict[tuple[str, str], dict[str, Any]] = {}
+    for key in sorted(hourly):
+        household, day, hour = key
+        measured, grid_sum, weekday, month = hourly[key]
+        if weekday in TOU_WEEKEND or not (start <= hour < end):
+            continue
+        kw = measured if measured is not None else max(0.0, grid_sum)
+        slot = peaks.get((household, month))
+        if slot is None or kw > slot["max_kw"]:
+            peaks[(household, month)] = {
+                "household": household,
+                "month": month,
+                "max_kw": kw,
+                "day": day,
+                "hour": hour,
+            }
+    months: list[dict[str, Any]] = []
+    charge = 0.0
+    for key in sorted(peaks):
+        item = dict(peaks[key])
+        item["days"] = len(month_days.get(key, ()))
+        item["charge"] = rates["demand_rate"] * item["max_kw"] * item["days"]
+        charge += item["charge"]
+        months.append(item)
+    return {
+        "rate": rates["demand_rate"],
+        "start": start,
+        "end": end,
+        "hourly": bool(hourly),
+        "peak_kw": max((item["max_kw"] for item in months), default=0.0),
+        "months": months,
+        "charge": charge,
+    }
+
+
 def _bill_components(
     rows: Iterable[Mapping[str, Any]], rates: Mapping[str, float]
 ) -> dict[str, float]:
@@ -618,13 +729,17 @@ def _bill_components(
     export = _sum(materialised, "solar") * rates["export_credit"]
     days = len({row.get("day") for row in materialised})
     supply = rates["daily_supply"] * days
-    ex_gst = energy + supply - export
+    demand = 0.0
+    if float(rates.get("demand_rate") or 0) > 0:
+        demand = demand_summary(materialised, rates)["charge"]
+    ex_gst = energy + supply + demand - export
     gst_amount = ex_gst * rates["gst"]
     return {
         "energy": energy,
         "export": export,
         "days": float(days),
         "supply_charge": supply,
+        "demand_charge": demand,
         "tariff_bill_ex_gst": ex_gst,
         "gst_amount": gst_amount,
         "tariff_bill": ex_gst * (1.0 + rates["gst"]),
@@ -889,6 +1004,22 @@ def get_recommendations(
             }
         )
 
+    demand_charge = float(totals.get("demand_charge") or 0)
+    if demand_charge > 0.005:
+        saving = 0.20 * demand_charge * gst_factor
+        recommendations.append(
+            {
+                "opportunity": "Trim the demand peak",
+                "detail": (
+                    f"Demand charges are {_format_money(demand_charge * gst_factor)} on this usage. "
+                    "Keeping each month's peak 20% lower (staggering the oven, dryer, "
+                    f"air-con and EV in the demand window) would save {_format_money(saving)}."
+                ),
+                "impact": "high" if demand_charge * gst_factor >= 0.15 * float(totals.get("tariff_bill") or 1) else "medium",
+                "saving_aud": saving,
+            }
+        )
+
     switch_saving = float((plans or {}).get("switch_saving") or 0)
     current_bill = float((plans or {}).get("current_bill") or 0)
     if switch_saving > 0.005 and current_bill > 0:
@@ -1019,6 +1150,7 @@ def get_totals(
         "cost_per_kwh": (components["tariff_bill"] / consumed) if consumed else None,
         "tariff_bill_ex_gst": components["tariff_bill_ex_gst"],
         "supply_charge": components["supply_charge"],
+        "demand_charge": components["demand_charge"],
         "gst_amount": components["gst_amount"],
         "first_day": min((row["day"] for row in rows), default=None),
         "last_day": max((row["day"] for row in rows), default=None),
@@ -1231,6 +1363,9 @@ def simulate_battery(
                         row[name] = float(row.get(name) or 0) - take
                         remaining -= take
                 row["grid"] = float(row.get("grid") or 0) - deliver
+                if row.get("demand_kw") is not None:
+                    # Spread over the hour, x kWh delivered trims x kW off the peak.
+                    row["demand_kw"] = max(0.0, float(row["demand_kw"]) - deliver)
                 soc = max(0.0, soc - deliver / eff)
                 delivered_total += deliver
         state_of_charge[household] = soc
@@ -1316,7 +1451,160 @@ def dedupe_rows(rows: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
         for field in ("estimated_intervals", "missing_intervals"):
             if row.get(field) is not None or target.get(field) is not None:
                 target[field] = int(target.get(field) or 0) + int(row.get(field) or 0)
+        if row.get("demand_kw") is not None:
+            current = target.get("demand_kw")
+            target["demand_kw"] = (
+                float(row["demand_kw"]) if current is None else max(float(current), float(row["demand_kw"]))
+            )
     return [grouped[key] for key in order]
+
+
+def _ev_target_rows(rows: list[dict[str, Any]]) -> dict[tuple[str, str], list[int]]:
+    """Row indexes of each household-day, in time order (daily rows first)."""
+    days: dict[tuple[str, str], list[int]] = {}
+    for index, row in enumerate(rows):
+        key = (str(row.get("household") or "Unknown"), str(row.get("day") or ""))
+        days.setdefault(key, []).append(index)
+    for indexes in days.values():
+        indexes.sort(key=lambda i: (-1 if rows[i].get("hour") is None else int(rows[i]["hour"]), i))
+    return days
+
+
+def add_ev_load(
+    rows: Iterable[Mapping[str, Any]],
+    mode: str = "overnight",
+    km_per_year: float = DEFAULT_EV["km_per_year"],
+    kwh_per_100km: float = DEFAULT_EV["kwh_per_100km"],
+    charger_kw: float = DEFAULT_EV["charger_kw"],
+) -> tuple[list[dict[str, Any]], dict[str, float]]:
+    """Copy rows and add one EV's daily charging to every household-day.
+
+    ``overnight`` charges at 01:00 and ``evening`` at 18:00, each tiered by the
+    TOU windows (so weekend evenings are off-peak). ``solar`` first soaks up
+    that day's exported solar (giving up its feed-in credit), then tops up
+    overnight. Charging lands in the row for that hour when the data is hourly,
+    otherwise in the day's row; with hourly data it also raises that hour's
+    demand by up to the charger's kW.
+    """
+    if mode not in EV_MODE_HOURS:
+        raise GridScopeError(f"Unknown EV charging mode: {mode}.")
+    adjusted = [dict(row) for row in rows]
+    daily_kwh = max(0.0, float(km_per_year or 0)) / 365.0 * max(0.0, float(kwh_per_100km or 0)) / 100.0
+    charger = max(0.0, float(charger_kw or 0))
+    from_solar = 0.0
+    from_grid = 0.0
+
+    def pick(indexes: list[int], hour: int) -> int:
+        for index in indexes:
+            if adjusted[index].get("hour") is not None and int(adjusted[index]["hour"]) == hour:
+                return index
+        return indexes[0]
+
+    def charge_grid(indexes: list[int], hour: int, kwh: float) -> None:
+        if kwh <= 0:
+            return
+        row = adjusted[pick(indexes, hour)]
+        tier = tou_bucket(str(row.get("weekday") or ""), hour)
+        row[tier] = float(row.get(tier) or 0) + kwh
+        row["grid"] = float(row.get("grid") or 0) + kwh
+        row["consumed"] = float(row.get("consumed") or 0) + kwh
+        if row.get("hour") is not None:
+            base = row.get("demand_kw")
+            base_kw = float(row.get("grid") or 0) - kwh if base is None else float(base)
+            row["demand_kw"] = max(0.0, base_kw) + min(charger, kwh)
+
+    for indexes in _ev_target_rows(adjusted).values():
+        need = daily_kwh
+        if mode == "solar":
+            for index in indexes:
+                if need <= 0:
+                    break
+                exported = _positive(adjusted[index].get("solar"))
+                take = min(exported, need)
+                if take > 0:
+                    adjusted[index]["solar"] = float(adjusted[index].get("solar") or 0) - take
+                    need -= take
+                    from_solar += take
+            charge_grid(indexes, EV_MODE_HOURS["overnight"], need)
+            from_grid += need
+        else:
+            charge_grid(indexes, EV_MODE_HOURS[mode], need)
+            from_grid += need
+    return adjusted, {"daily_kwh": daily_kwh, "from_solar_kwh": from_solar, "from_grid_kwh": from_grid}
+
+
+def what_if_ev(
+    rows: Iterable[Mapping[str, Any]],
+    tariff: Mapping[str, Any] | None = None,
+    km_per_year: float = DEFAULT_EV["km_per_year"],
+    kwh_per_100km: float = DEFAULT_EV["kwh_per_100km"],
+    charger_kw: float = DEFAULT_EV["charger_kw"],
+) -> dict[str, Any]:
+    """What one EV per household adds to the GST-inclusive bill, per charging habit."""
+    rates = coerce_tariff(tariff)
+    materialised = [dict(row) for row in rows]
+    baseline = estimate_bill(materialised, rates)
+    days = len({row.get("day") for row in materialised})
+    households = len({str(row.get("household") or "Unknown") for row in materialised})
+    km = max(0.0, float(km_per_year or 0))
+    km_in_data = km * days / 365.0 * households
+    modes: dict[str, dict[str, Any]] = {}
+    for mode in ("overnight", "solar", "evening"):
+        adjusted, energy = add_ev_load(materialised, mode, km_per_year, kwh_per_100km, charger_kw)
+        added = estimate_bill(adjusted, rates) - baseline
+        modes[mode] = {
+            "added_bill": added,
+            "annual_aud": added * 365.0 / days if days else 0.0,
+            "per_100km_aud": added / (km_in_data / 100.0) if km_in_data > 0 else 0.0,
+            "from_solar_kwh": energy["from_solar_kwh"],
+            "from_grid_kwh": energy["from_grid_kwh"],
+        }
+    best = min(modes, key=lambda name: (modes[name]["added_bill"], list(modes).index(name)))
+    return {
+        "km_per_year": km,
+        "kwh_per_100km": max(0.0, float(kwh_per_100km or 0)),
+        "charger_kw": max(0.0, float(charger_kw or 0)),
+        "daily_kwh": km / 365.0 * max(0.0, float(kwh_per_100km or 0)) / 100.0,
+        "days": days,
+        "households": households,
+        "modes": modes,
+        "best_mode": best if km > 0 else None,
+    }
+
+
+def emissions(
+    rows: Iterable[Mapping[str, Any]], state: str | None = DEFAULT_STATE
+) -> dict[str, Any]:
+    """Grid-import emissions and what exported solar offsets, for one state's grid.
+
+    Uses location-based scope 2 factors; counting exports at the same factor is
+    the usual simplification for "what my solar displaces".
+    """
+    code = str(state or DEFAULT_STATE).strip().upper()
+    if code not in EMISSION_FACTORS:
+        raise GridScopeError(
+            f"Unknown state {state!r}; use one of {', '.join(EMISSION_FACTORS)}."
+        )
+    factor = EMISSION_FACTORS[code]
+    materialised = list(rows)
+    grid = _sum(materialised, "grid")
+    solar = _sum(materialised, "solar")
+    days = len({row.get("day") for row in materialised})
+    scale = 365.0 / days if days else 0.0
+    grid_kg = grid * factor
+    offset_kg = solar * factor
+    return {
+        "state": code,
+        "factor": factor,
+        "source": EMISSION_SOURCE,
+        "days": days,
+        "grid_kg": grid_kg,
+        "offset_kg": offset_kg,
+        "net_kg": grid_kg - offset_kg,
+        "annual_grid_t": grid_kg * scale / 1000.0,
+        "annual_offset_t": offset_kg * scale / 1000.0,
+        "annual_net_t": (grid_kg - offset_kg) * scale / 1000.0,
+    }
 
 
 def _month_grid_and_bill(
@@ -1428,6 +1716,8 @@ def get_analysis(
     dedupe: bool = False,
     plans: Iterable[Mapping[str, Any]] | None = None,
     battery: Mapping[str, Any] | None = None,
+    ev: Mapping[str, Any] | None = None,
+    state: str | None = DEFAULT_STATE,
 ) -> dict[str, Any]:
     rates = coerce_tariff(tariff)
     filtered = filter_household(rows, household)
@@ -1485,6 +1775,7 @@ def get_analysis(
     plan_scores = compare_plans(filtered, plans=plans, gst=rates["gst"], current=rates)
     coverage = calendar_coverage(filtered)
     battery_options = {**DEFAULT_BATTERY, "cost_aud": None, **dict(battery or {})}
+    ev_options = {**DEFAULT_EV, **dict(ev or {})}
     interval_rows = sum(1 for row in filtered if row.get("tier_source") == "interval")
     return {
         "rows": filtered,
@@ -1520,6 +1811,15 @@ def get_analysis(
             efficiency=float(battery_options["efficiency"]),
             cost_aud=battery_options.get("cost_aud"),
         ),
+        "what_if_ev": what_if_ev(
+            filtered,
+            rates,
+            km_per_year=float(ev_options["km_per_year"]),
+            kwh_per_100km=float(ev_options["kwh_per_100km"]),
+            charger_kw=float(ev_options["charger_kw"]),
+        ),
+        "demand": demand_summary(filtered, rates),
+        "emissions": emissions(filtered, state),
     }
 
 
@@ -1671,6 +1971,9 @@ def serialise_analysis(analysis: Mapping[str, Any]) -> dict[str, Any]:
         "what_if": analysis.get("what_if"),
         "what_if_solar": analysis.get("what_if_solar"),
         "what_if_battery": analysis.get("what_if_battery"),
+        "what_if_ev": analysis.get("what_if_ev"),
+        "demand": analysis.get("demand"),
+        "emissions": analysis.get("emissions"),
         "source": analysis.get("source"),
         "daily": analysis.get("daily"),
     }

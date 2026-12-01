@@ -509,7 +509,7 @@ button:disabled {
 
 .peak-shift-tool .chart-note { margin: 0; }
 
-.battery-tool .battery-cost {
+.peak-shift-tool .battery-cost {
   display: grid;
   gap: 6px;
   margin: 2px 0 8px;
@@ -518,7 +518,7 @@ button:disabled {
   color: var(--muted);
 }
 
-.battery-tool .battery-cost input {
+.peak-shift-tool .battery-cost input {
   width: 100%;
   max-width: 220px;
   border: 1px solid var(--line-strong);
@@ -563,6 +563,35 @@ button:disabled {
 }
 
 .daily-chart svg circle { cursor: help; }
+
+.ev-modes {
+  list-style: none;
+  margin: 6px 0 0;
+  padding: 0;
+  display: grid;
+  gap: 6px;
+  font-family: var(--mono);
+  font-size: 0.82rem;
+}
+
+.ev-modes li {
+  padding: 6px 10px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.ev-modes li strong { color: var(--ink); margin-right: 4px; }
+
+.ev-modes li.best {
+  border-color: var(--phosphor);
+  color: var(--ink);
+}
+
+.ev-modes .plan-badge { margin-left: 6px; }
+
+.emissions-note { margin: -6px 0 16px; }
 
 .plan-cards {
   display: grid;
@@ -911,7 +940,7 @@ tbody tr:hover td { background: color-mix(in srgb, var(--copper) 8%, transparent
   .hero-savings { grid-template-columns: 1fr; }
   .gauge { display: none; }
   .what-if-tools { grid-template-columns: 1fr; }
-  .battery-tool .battery-cost input { max-width: none; }
+  .peak-shift-tool .battery-cost input { max-width: none; }
 }
 
 @media (prefers-reduced-motion: reduce) {
