@@ -110,6 +110,8 @@ def parse_nem12_details(text: str) -> tuple[list[dict[str, Any]], dict[str, Any]
                 "export": 0.0,
                 "estimated": 0,
                 "missing": 0,
+                # (interval length, interval index) -> import kWh summed over E channels
+                "import_intervals": {},
             }
         return buckets[key]
 
@@ -128,6 +130,9 @@ def parse_nem12_details(text: str) -> tuple[list[dict[str, Any]], dict[str, Any]
                 continue
             kwh = value * current["scale"]
             bucket[current["kind"]] += kwh
+            if current["kind"] == "import":
+                slot = (length, index)
+                bucket["import_intervals"][slot] = bucket["import_intervals"].get(slot, 0.0) + kwh
             if flags[index] in ESTIMATED_FLAGS:
                 bucket["estimated"] += 1
 
@@ -244,6 +249,11 @@ def parse_nem12_details(text: str) -> tuple[list[dict[str, Any]], dict[str, Any]
         weekday = weekday_name(day)
         grid = bucket["import"]
         tier = tou_bucket(weekday, bucket["hour"])
+        # Peak demand in the hour: the busiest interval's kWh scaled to kW.
+        demand_kw = max(
+            (kwh * 60.0 / length for (length, _), kwh in sorted(bucket["import_intervals"].items())),
+            default=0.0,
+        )
         rows.append(
             {
                 "day": iso_day(day),
@@ -262,6 +272,7 @@ def parse_nem12_details(text: str) -> tuple[list[dict[str, Any]], dict[str, Any]
                 "tier_source": "interval",
                 "estimated_intervals": bucket["estimated"],
                 "missing_intervals": bucket["missing"],
+                "demand_kw": demand_kw,
             }
         )
 

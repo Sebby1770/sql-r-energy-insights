@@ -1,0 +1,18 @@
+{
+  "name": "GridScope Studio",
+  "short_name": "GridScope",
+  "description": "Household energy bills, plans, batteries, EVs and emissions from a CSV or NEM12 file, in your browser.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#0b0d09",
+  "theme_color": "#0b0d09",
+  "icons": [
+    {
+      "src": "icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}

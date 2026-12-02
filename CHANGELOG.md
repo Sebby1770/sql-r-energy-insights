@@ -2,6 +2,23 @@
 
 All notable changes to GridScope Studio are documented in this file.
 
+## [1.0.0] - 2026-12-01
+
+The real-bills release. GridScope now prices demand tariffs, answers "what would an EV cost me, and when should I charge it?", reports emissions, shares scenarios, and works offline.
+
+### Added
+- **Demand charges.** Tariffs and plans take `demand_rate` ($/kW/day) and a weekday window (`demand_start`/`demand_end`, default 15–21). Each household-month is billed on its highest demand in the window, times the days of data that month. NEM12 rows now carry `demand_kw`, the busiest interval in each hour scaled to kW, and hourly CSVs use the hour's kWh. `demand_summary()`, `totals.demand_charge`, `analysis.demand`, CLI `--tariff-demand` and `--demand-window`, studio fields and a callout naming the month's peak. A "Trim the demand peak" recommendation prices a 20% lower peak. The battery what-if now trims the demand it discharges into.
+- **EV what-if.** `what_if_ev()` / `add_ev_load()` add one EV per household and bill overnight (01:00), solar-first (soak up export, then overnight) and evening (18:00) charging. Each reports the added cost per year and per 100 km and how much came from your own solar, and the cheapest habit is marked. Evening charging also raises that hour's demand by up to the charger's kW. CLI `--ev-km` and `--ev-kwh-per-100km`; studio card with a 0–40,000 km slider.
+- **Emissions.** `emissions()` uses the NGA Factors 2026 scope 2 grid factors by state (NT from the 2025 edition), crediting exported solar at the same factor. CLI `--state`; studio grid selector and metrics.
+- **Scenario links.** The studio's "Copy scenario link" encodes tariff, demand, battery, EV, state and parsing settings, never data, in the URL fragment. Opening the link restores them.
+- **Offline studio.** A web manifest, icon and service worker cache the studio and samples. `scripts/build_site.py` stamps the cache name with a hash of the shipped files so deploys never serve stale assets.
+- Golden parity grows to 10 cases: a NEM12 demand tariff with an EV and battery, hourly demand in SA, and demand ignored on daily data. Demand, EV and emissions are compared number by number.
+
+### Changed
+- Charts read the active theme's colours, so daylight mode draws them in the daylight palette.
+- JSON export and copy summary include EV, demand and emissions. The Python report's live studio receives the CLI's EV and state settings.
+- Theme storage is wrapped so private windows that refuse `localStorage` still work.
+
 ## [0.9.0] - 2026-11-22
 
 The smart-meter release: GridScope now reads the interval files Australian

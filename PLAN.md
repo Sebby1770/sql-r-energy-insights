@@ -1,3 +1,21 @@
+# GridScope 1.0 — Real bills
+
+**From:** 0.9.0 (NEM12, battery, seasonal anomalies)
+**To:** 1.0.0: demand charges, an EV what-if, emissions, scenario links, an offline studio
+
+| Decision | Choice | Why |
+| --- | --- | --- |
+| Demand measure | Busiest NEM12 interval per hour (kW); hourly CSV = the hour's kWh | Networks bill 30-minute demand; hourly rows keep the row model |
+| Demand billing | Per household-month: rate × peak kW × days of data, weekday window, default 15–21 | Matches how $/kW/day demand tariffs are applied; window editable |
+| Daily data | No demand charge, and say so | Without time of day there is no honest peak |
+| EV habits | Overnight 01:00, solar-first (export, then overnight), evening 18:00 | The three choices people actually make; tiered by the same TOU windows |
+| EV and demand | Evening charging adds min(charger kW, kWh) to that hour's demand | Shows why evening charging hurts on demand tariffs |
+| Emissions | NGA Factors 2026 scope 2 by state; NT from 2025; export credited at the same factor | Official, location-based, simple to explain |
+| Scenario links | URL fragment with settings only | Shareable without ever putting data in a URL |
+| Offline | Service worker, stale-while-revalidate, cache name = content hash | Works offline; deploys can't strand users on old files |
+
+---
+
 # GridScope 0.9 — Smart-meter release
 
 **From:** 0.8.0

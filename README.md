@@ -1,14 +1,14 @@
 # GridScope Studio
 
-![version](https://img.shields.io/badge/version-0.9.0-c6f35a)
+![version](https://img.shields.io/badge/version-1.0.0-c6f35a)
 
 **Live site:** [https://sebby1770.github.io/sql-r-energy-insights/](https://sebby1770.github.io/sql-r-energy-insights/)
 
-GridScope turns a household energy file into a retailer-style bill, the cheapest plan, quantified savings, unusual days and a battery payback estimate. It reads billing/meter CSVs and **NEM12 smart-meter interval files**, the format Australian retailers and distributors export.
+GridScope turns a household energy file into a retailer-style bill, the cheapest plan, quantified savings, unusual days, a battery payback estimate, what an EV would cost to charge, and the household's grid emissions. It handles demand tariffs too. It reads billing/meter CSVs and **NEM12 smart-meter interval files**, the format Australian retailers and distributors export.
 
 There are three ways to run it, all sharing one set of formulas:
 
-- **The studio** on GitHub Pages runs entirely in the browser. The sample loads on first visit, and your file never leaves the tab.
+- **The studio** on GitHub Pages runs entirely in the browser, and works offline once visited. The sample loads on first visit, and your file never leaves the tab.
 - **The Python engine** (`python3 -m gridscope`) analyses the same files on the command line. It is stdlib only and needs no R.
 - **The original R + SQLite pipeline** builds the demo portfolio report.
 
@@ -21,14 +21,17 @@ python3 -m gridscope data/sample_energy_upload.csv --html output/py-report.html 
 # NEM12 interval file (detected automatically), with a battery payback estimate
 python3 -m gridscope data/sample_nem12.csv --html output/py-nem12-report.html --battery-cost 9000
 
+# A demand tariff, an EV and Victorian emission factors
+python3 -m gridscope data/sample_nem12.csv --tariff-demand 0.35 --ev-km 15000 --state VIC
+
 # or
 make demo-py demo-nem12
 ```
 
-The CLI always prints a summary. For the NEM12 sample with a $9,000 battery quote:
+The CLI always prints a summary. For the NEM12 sample on a demand tariff ($0.35/kW/day), with a $9,000 battery quote and Victorian emission factors:
 
 ```text
-GridScope 0.9.0
+GridScope 1.0.0
 Source      NEM12 · 30-min intervals · 6408091234
 Records     8760
 Days        365
@@ -36,16 +39,19 @@ Households  1
 Grid kWh    3093.2
 Solar kWh   7176.7
 Supply      $401.50
-GST         $61.38
-Ex GST      $613.82
-Tariff bill $675.21
-Cost/kWh    $0.218
+GST         $87.92
+Ex GST      $879.23
+Tariff bill $967.15
+Cost/kWh    $0.313
 Cheapest    Solar Plus
-Weekday     2113.6 kWh / $524.95
+Weekday     2113.6 kWh / $733.57
 Weekend     979.6 kWh / $150.26
 Intervals   102 estimated/substituted, 0 missing
-Switch save $258.33
-Battery     10.0 kWh saves $513.59 ($514/yr annualised), payback 17.5 yr
+Switch save $550.28
+Demand      $265.41 (peak 3.92 kW, weekdays 15-21h)
+EV          12,000 km/yr: overnight $404/yr · solar $180/yr · evening $1526/yr
+Emissions   2.29 t CO2-e/yr from the grid (VIC 0.74 kg/kWh), solar export offsets 5.31 t
+Battery     10.0 kWh saves $712.37 ($712/yr annualised), payback 12.6 yr
 ```
 
 R demo portfolio:
@@ -116,6 +122,20 @@ python3 -m gridscope data/sample_energy_upload.csv \
 
 **TOU windows** (used for NEM12, and for hourly CSVs with `--tou`): weekends are off-peak. On weekdays, 14–19 is peak, 7–13 and 20–21 are shoulder, and the rest is off-peak.
 
+### Demand charges
+
+Many newer network tariffs add a **demand charge**: dollars per kW per day, applied to the month's highest demand in a weekday window. GridScope bills it the way those tariffs do:
+
+- NEM12 files keep the busiest interval in each hour, so a 30-minute spike of 3 kWh counts as 6 kW. Hourly CSVs use the hour's total kWh, which is the average kW over that hour.
+- For each household and calendar month, the highest weekday reading in the window (default 15:00–21:00) is charged at `demand_rate × peak kW × days of data that month`.
+- Daily data has no time of day, so it carries no demand charge. The CLI and studio say so.
+
+```sh
+python3 -m gridscope data/sample_nem12.csv --tariff-demand 0.35 --demand-window 16-20
+```
+
+With a demand rate set, a "Trim the demand peak" recommendation prices a 20% lower monthly peak. The battery what-if trims demand too: x kWh delivered in an hour takes x kW off that hour's peak. The studio's tariff editor has demand rate and window fields.
+
 ## Plans and switching
 
 Three named plans are scored on the loaded usage, alongside your current tariff:
@@ -163,6 +183,33 @@ python3 -m gridscope data/sample_nem12.csv --battery-kwh 13.5 --battery-efficien
 
 The studio has a capacity slider (0–20 kWh) and a field for the installed cost from your quote.
 
+## EV charging what-if
+
+What would an EV add to your bill, and when should you charge it? GridScope adds one EV per household (default 12,000 km a year at 17 kWh/100 km, on a 7.2 kW charger) and bills three habits:
+
+- **Overnight**: charging at 01:00, which is off-peak.
+- **Solar first**: first uses that day's exported solar (you give up its feed-in credit), then tops up overnight.
+- **Evening**: charging at 18:00, which is peak on weekdays. With hourly data it also raises that hour's demand by up to the charger's kW, which a demand tariff punishes.
+
+For each habit you get the added GST-inclusive cost per year and per 100 km, and the cheapest habit is marked. On the NEM12 sample with a demand tariff, a 12,000 km/yr EV costs $404/yr overnight, $180/yr solar-first and $1,526/yr in the evening.
+
+```sh
+python3 -m gridscope data/sample_nem12.csv --ev-km 15000 --ev-kwh-per-100km 16
+```
+
+## Emissions
+
+Grid import is multiplied by the state's location-based scope 2 factor from the Australian **National Greenhouse Accounts Factors 2026** (DCCEEW): NSW/ACT 0.60, VIC 0.74, QLD 0.65, SA 0.21, WA (SWIS) 0.45, TAS 0.21, and national 0.59 kg CO₂‑e/kWh. The 2026 table does not list the NT grid, so NT uses the 2025 edition's 0.56. Exported solar is credited at the same factor. That is the usual simplification for "what my panels displace". Results are annualised tonnes.
+
+```sh
+python3 -m gridscope data/sample_energy_upload.csv --state QLD
+```
+
+## Scenario links and offline use
+
+- **Copy scenario link** puts your tariff, demand, battery, EV, state and parsing settings into the URL fragment. It never includes your data. Anyone opening the link sees the same settings applied to their own file.
+- The Pages site registers a service worker that caches the studio and both samples, so it works with no connection after the first visit. `scripts/build_site.py` names the cache after a hash of the shipped files, so every deploy replaces it.
+
 ## Unusual days
 
 Anomalies are scored on **household-day totals**. Interval readings are summed per day first, so a busy evening hour is not "unusual". Each day is compared with a seasonal baseline: the same household's days within ±15 days, so a cold July day is judged against July and not against the whole year.
@@ -176,14 +223,15 @@ Each flag reports `method` (`mad` or `ratio`), `z_score`, `baseline_kwh` and per
 ## Studio tools
 
 - CSV or NEM12 upload, drag-and-drop (one file to analyse, two to compare), daily and NEM12 sample loaders, and a source badge
-- A hero card showing what this usage could save, with peak-shift (0–30%), solar self-consumption (0–100%) and **battery** (0–20 kWh, with payback) what-ifs
+- A hero card showing what this usage could save, with peak-shift (0–30%), solar self-consumption (0–100%), **battery** (0–20 kWh, with payback) and **EV** (0–40,000 km, three charging habits) what-ifs
 - Plan cards with the winner outlined, plus the switch saving against your current tariff
-- Household filter, date order, TOU toggle, duplicate merge and a live tariff editor
+- Household filter, date order, TOU toggle, duplicate merge, a grid selector for emissions, and a live tariff editor with demand rate and window
+- Emissions (grid, solar offset and net tonnes a year) and a demand-charge callout showing each month's peak
 - Weekday/weekend split, a coverage callout, and data-quality flags (duplicates, negatives, estimated and missing intervals)
 - Charts: monthly demand, cost, **daily trace with unusual days marked**, load mix, and a weekday × month/hour heatmap
 - Ledger tables for months, groups and unusual days (with method and z), plus savings opportunities
 - Compare a second file: Δ kWh, Δ bill, shared days and a monthly delta
-- JSON and CSV export, copy summary, print bill, and a dark/daylight theme
+- JSON and CSV export, copy summary, print bill, **copy scenario link**, offline use, and a dark/daylight theme (charts follow it)
 
 ## Development
 

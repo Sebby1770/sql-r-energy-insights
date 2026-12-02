@@ -34,6 +34,36 @@
     ember: "#e35d2a"
   };
 
+  // Charts draw with these; syncColors() refreshes them from the active theme's
+  // CSS variables so daylight charts use the daylight palette.
+  const COLOR_VARS = {
+    blue: "--cyan",
+    cyan: "--cyan",
+    green: "--phosphor",
+    phosphor: "--phosphor",
+    amber: "--copper",
+    copper: "--copper",
+    red: "--ember",
+    ember: "--ember",
+    violet: "--violet",
+    ink: "--ink",
+    muted: "--muted",
+    line: "--line"
+  };
+
+  function syncColors() {
+    if (typeof getComputedStyle !== "function" || !document.body) {
+      return;
+    }
+    const styles = getComputedStyle(document.body);
+    for (const [name, variable] of Object.entries(COLOR_VARS)) {
+      const value = styles.getPropertyValue(variable).trim();
+      if (value) {
+        colors[name] = value;
+      }
+    }
+  }
+
   const $ = (selector) => document.querySelector(selector);
   const GS = () => {
     if (!window.GridScope) {
@@ -112,8 +142,29 @@
       offpeak: num("tariff-offpeak", defaults.offpeak),
       export_credit: num("tariff-export", defaults.export_credit),
       daily_supply: num("tariff-supply", defaults.daily_supply),
-      gst: num("tariff-gst", defaults.gst)
+      gst: num("tariff-gst", defaults.gst),
+      demand_rate: num("tariff-demand", defaults.demand_rate),
+      demand_start: num("tariff-demand-start", defaults.demand_start),
+      demand_end: num("tariff-demand-end", defaults.demand_end)
     };
+  }
+
+  function readEv() {
+    const kmEl = document.getElementById("ev-km");
+    const consumptionEl = document.getElementById("ev-consumption");
+    const km = kmEl ? Number(kmEl.value) : GS().DEFAULT_EV.km_per_year;
+    const consumption = consumptionEl ? Number(consumptionEl.value) : GS().DEFAULT_EV.kwh_per_100km;
+    return {
+      km_per_year: Number.isFinite(km) && km >= 0 ? km : GS().DEFAULT_EV.km_per_year,
+      kwh_per_100km: Number.isFinite(consumption) && consumption > 0 ? consumption : GS().DEFAULT_EV.kwh_per_100km,
+      charger_kw: GS().DEFAULT_EV.charger_kw
+    };
+  }
+
+  function readState() {
+    const el = document.getElementById("emissions-state");
+    const value = el && el.value ? el.value : GS().DEFAULT_STATE;
+    return Object.prototype.hasOwnProperty.call(GS().EMISSION_FACTORS, value) ? value : GS().DEFAULT_STATE;
   }
 
   function applyTariffToForm(tariff) {
@@ -124,12 +175,15 @@
       "tariff-offpeak": rates.offpeak,
       "tariff-export": rates.export_credit,
       "tariff-supply": rates.daily_supply,
-      "tariff-gst": rates.gst
+      "tariff-gst": rates.gst,
+      "tariff-demand": rates.demand_rate,
+      "tariff-demand-start": rates.demand_start,
+      "tariff-demand-end": rates.demand_end
     };
     for (const [id, value] of Object.entries(mapping)) {
       const el = document.getElementById(id);
       if (el && document.activeElement !== el) {
-        el.value = Number(value).toFixed(2);
+        el.value = id.startsWith("tariff-demand-") ? String(Math.trunc(Number(value))) : Number(value).toFixed(2);
       }
     }
   }
@@ -156,7 +210,7 @@
   }
 
   function analysisOptions() {
-    const options = { battery: readBattery() };
+    const options = { battery: readBattery(), ev: readEv(), state: readState() };
     if (Array.isArray(state.plans) && state.plans.length) {
       options.plans = state.plans;
     }
@@ -416,6 +470,163 @@
     }
     target.hidden = false;
     target.textContent = parts.join(" · ");
+  }
+
+  function updateEv(analysis) {
+    const label = $("#ev-km-label");
+    const list = $("#ev-modes");
+    if (!analysis || !list) {
+      return;
+    }
+    const ev = readEv();
+    if (label) {
+      label.textContent = `${GS().formatNumber(ev.km_per_year, 0)} km`;
+    }
+    if (ev.km_per_year <= 0) {
+      list.innerHTML = "<li>No EV.</li>";
+      return;
+    }
+    const result = GS().whatIfEv(analysis.rows || [], readTariff(), ev.km_per_year, ev.kwh_per_100km, ev.charger_kw);
+    const names = { overnight: "Overnight", solar: "Solar first", evening: "Evening" };
+    const days = result.days || 0;
+    list.innerHTML = ["overnight", "solar", "evening"].map((mode) => {
+      const item = result.modes[mode];
+      const best = mode === result.best_mode;
+      const solarShare = item.from_solar_kwh + item.from_grid_kwh > 0
+        ? (100 * item.from_solar_kwh) / (item.from_solar_kwh + item.from_grid_kwh)
+        : 0;
+      const extra = mode === "solar" ? ` · ${GS().formatNumber(solarShare, 0)}% from your solar` : "";
+      return `<li${best ? ' class="best"' : ""}><strong>${escapeHtml(names[mode])}</strong> +${escapeHtml(GS().formatMoney(item.annual_aud))}/yr · ${escapeHtml(GS().formatMoney(item.per_100km_aud))} per 100 km${escapeHtml(extra)}${best ? ' <span class="plan-badge">Cheapest</span>' : ""}</li>`;
+    }).join("") + (days && days !== 365 ? `<li class="chart-note">Annualised from ${escapeHtml(GS().formatNumber(days, 0))} days.</li>` : "");
+  }
+
+  function renderEmissions(analysis) {
+    const target = $("#emissions-metrics");
+    const note = $("#emissions-note");
+    if (!target || !analysis) {
+      return;
+    }
+    const result = GS().emissions(analysis.rows || [], readState());
+    const days = result.days || 0;
+    const suffix = days === 365 ? "" : " /yr";
+    target.innerHTML = [
+      metric(`Grid emissions${suffix}`, `${GS().formatNumber(result.annual_grid_t, 2)} t CO₂-e`, "energy"),
+      metric(`Solar export offsets${suffix}`, `${GS().formatNumber(result.annual_offset_t, 2)} t CO₂-e`, "share"),
+      metric(`Net${suffix}`, `${GS().formatNumber(result.annual_net_t, 2)} t CO₂-e`, "count")
+    ].join("");
+    if (note) {
+      note.hidden = false;
+      note.textContent = `${result.state} grid at ${GS().formatNumber(result.factor, 2)} kg CO₂-e/kWh (${result.source}).${days && days !== 365 ? ` Annualised from ${GS().formatNumber(days, 0)} days.` : ""}`;
+    }
+  }
+
+  function renderDemand(analysis) {
+    const target = $("#demand-callout");
+    if (!target || !analysis) {
+      return;
+    }
+    const demand = analysis.demand || {};
+    if (!(Number(demand.rate) > 0)) {
+      target.hidden = true;
+      target.textContent = "";
+      return;
+    }
+    target.hidden = false;
+    if (!demand.hourly) {
+      target.textContent = "Demand charge set, but this file has no time of day, so no demand can be billed. Load interval (NEM12) or hourly data.";
+      return;
+    }
+    const top = (demand.months || []).reduce((best, item) => (!best || item.max_kw > best.max_kw ? item : best), null);
+    const gst = 1 + (Number((analysis.tariff || {}).gst) || 0);
+    const charge = (Number(demand.charge) || 0) * gst;
+    target.textContent = top
+      ? `Demand charges: ${GS().formatMoney(charge)} incl. GST. Highest peak ${GS().formatNumber(top.max_kw, 2)} kW on ${top.day} at ${String(top.hour).padStart(2, "0")}:00 (weekdays ${demand.start}:00–${demand.end}:00).`
+      : `No weekday readings fall in the ${demand.start}:00–${demand.end}:00 demand window.`;
+  }
+
+  // Settings (never data) that a scenario link carries.
+  const SCENARIO_FIELDS = {
+    peak: "tariff-peak",
+    shoulder: "tariff-shoulder",
+    offpeak: "tariff-offpeak",
+    export: "tariff-export",
+    supply: "tariff-supply",
+    gst: "tariff-gst",
+    demand: "tariff-demand",
+    ds: "tariff-demand-start",
+    de: "tariff-demand-end",
+    battery: "battery-capacity",
+    cost: "battery-cost",
+    ev: "ev-km",
+    evc: "ev-consumption",
+    state: "emissions-state",
+    order: "date-order"
+  };
+
+  function scenarioLink() {
+    const params = new URLSearchParams();
+    for (const [key, id] of Object.entries(SCENARIO_FIELDS)) {
+      const el = document.getElementById(id);
+      if (el && String(el.value).trim() !== "") {
+        params.set(key, String(el.value).trim());
+      }
+    }
+    params.set("tou", readTou() ? "1" : "0");
+    params.set("dedupe", readDedupe() ? "1" : "0");
+    const url = new URL(window.location.href);
+    url.hash = params.toString();
+    return url.toString();
+  }
+
+  function applyScenarioHash() {
+    const hash = window.location.hash.replace(/^#/, "");
+    if (!hash || !hash.includes("=")) {
+      return false;
+    }
+    const params = new URLSearchParams(hash);
+    let applied = false;
+    for (const [key, id] of Object.entries(SCENARIO_FIELDS)) {
+      const el = document.getElementById(id);
+      const value = params.get(key);
+      if (!el || value === null) {
+        continue;
+      }
+      if (el.tagName === "SELECT") {
+        if (Array.from(el.options).some((option) => option.value === value)) {
+          el.value = value;
+          applied = true;
+        }
+      } else if (/^-?\d*\.?\d*$/.test(value)) {
+        el.value = value;
+        applied = true;
+      }
+    }
+    for (const [key, id] of [["tou", "tou-toggle"], ["dedupe", "dedupe-toggle"]]) {
+      const el = document.getElementById(id);
+      if (el && params.has(key)) {
+        el.checked = params.get(key) === "1";
+        applied = true;
+      }
+    }
+    return applied;
+  }
+
+  function copyScenarioLink() {
+    flushRefresh();
+    const link = scenarioLink();
+    try {
+      window.history.replaceState(null, "", link);
+    } catch (error) {
+      // file:// pages may refuse history changes; the copied link still works.
+    }
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(link).then(
+        () => setStatus("ok", "Copied a link to this scenario (settings only, not your data)."),
+        () => setStatus("error", "Could not copy; the address bar now holds the scenario link.")
+      );
+      return;
+    }
+    setStatus("ok", "The address bar now holds the scenario link (settings only, not your data).");
   }
 
   function renderCoverage(coverage) {
@@ -1068,6 +1279,9 @@
       what_if: state.latestAnalysis.what_if ?? state.latestAnalysis.whatIf,
       what_if_solar: state.latestAnalysis.what_if_solar ?? state.latestAnalysis.whatIfSolar,
       what_if_battery: GS().whatIfBattery(state.latestAnalysis.rows || [], readTariff(), readBattery().capacity_kwh, readBattery().efficiency, readBattery().cost_aud),
+      what_if_ev: state.latestAnalysis.what_if_ev,
+      demand: state.latestAnalysis.demand,
+      emissions: state.latestAnalysis.emissions,
       daily: state.latestAnalysis.daily,
       source: { ...(state.meta || {}), ...(state.latestAnalysis.source || {}) },
       version: GS().VERSION
@@ -1115,6 +1329,18 @@
         }
         const payback = result.payback_years === null ? "" : `, payback ${GS().formatNumber(result.payback_years)} yr`;
         return `${GS().formatNumber(battery.capacity_kwh)} kWh battery: ${GS().formatMoney(result.annual_saving_aud)}/yr${payback}`;
+      })(),
+      (() => {
+        const ev = state.latestAnalysis.what_if_ev;
+        if (!ev || !ev.best_mode) {
+          return "";
+        }
+        const best = ev.modes[ev.best_mode];
+        return `EV (${GS().formatNumber(ev.km_per_year, 0)} km/yr): cheapest charging ${ev.best_mode}, +${GS().formatMoney(best.annual_aud)}/yr`;
+      })(),
+      (() => {
+        const footprint = state.latestAnalysis.emissions;
+        return footprint ? `Grid emissions: ${GS().formatNumber(footprint.annual_grid_t, 2)} t CO2-e/yr (${footprint.state})` : "";
       })()
     ].filter(Boolean);
     const text = lines.join("\n");
@@ -1136,12 +1362,14 @@
       toggle.setAttribute("aria-pressed", String(isDay));
       toggle.textContent = isDay ? "Night grid" : "Daylight";
     });
-    localStorage.setItem("gridscope-theme", theme);
+    try {
+      localStorage.setItem("gridscope-theme", theme);
+    } catch (error) {
+      // Private windows can refuse storage; the theme still applies.
+    }
+    syncColors();
     if (state.latestAnalysis) {
-      const heatmapChart = $("#heatmap-chart");
-      if (heatmapChart) {
-        heatmapChart.innerHTML = drawHeatmap(state.latestAnalysis.heatmap);
-      }
+      refreshView();
     }
   }
 
@@ -1170,10 +1398,13 @@
     updatePeakShift(analysis);
     updateSolarShift(analysis);
     updateBattery(analysis);
+    updateEv(analysis);
     renderPlans(analysis);
     renderPlanSwitch(analysis.plans);
     renderMetrics(analysis);
     renderWeekend(analysis.weekend);
+    renderEmissions(analysis);
+    renderDemand(analysis);
     renderCoverage(analysis.coverage);
     renderQuality(analysis.quality);
     renderTouNote(analysis);
@@ -1241,7 +1472,7 @@
       renderCompareMonthly(null);
     }
 
-    ["export-analysis", "export-csv", "copy-summary", "print-bill"].forEach((id) => {
+    ["export-analysis", "export-csv", "copy-summary", "print-bill", "share-scenario"].forEach((id) => {
       const button = document.getElementById(id);
       if (button) {
         button.disabled = false;
@@ -1412,7 +1643,12 @@
       return;
     }
 
-    const savedTheme = localStorage.getItem("gridscope-theme");
+    let savedTheme = null;
+    try {
+      savedTheme = localStorage.getItem("gridscope-theme");
+    } catch (error) {
+      savedTheme = null;
+    }
     applyTheme(savedTheme === "light" ? "light" : "dark");
 
     document.querySelectorAll("[data-theme-toggle]").forEach((toggle) => {
@@ -1545,12 +1781,34 @@
       dedupeToggle.addEventListener("change", refreshView);
     }
 
-    ["tariff-peak", "tariff-shoulder", "tariff-offpeak", "tariff-export", "tariff-supply", "tariff-gst"].forEach((id) => {
+    ["tariff-peak", "tariff-shoulder", "tariff-offpeak", "tariff-export", "tariff-supply", "tariff-gst", "tariff-demand", "tariff-demand-start", "tariff-demand-end"].forEach((id) => {
       const el = document.getElementById(id);
       if (el) {
         el.addEventListener("input", scheduleRefresh);
       }
     });
+    ["ev-km", "ev-consumption"].forEach((id) => {
+      const el = document.getElementById(id);
+      if (el) {
+        el.addEventListener("input", () => {
+          if (state.latestAnalysis) {
+            updateEv(state.latestAnalysis);
+          }
+        });
+      }
+    });
+    const stateSelect = $("#emissions-state");
+    if (stateSelect) {
+      stateSelect.addEventListener("change", () => {
+        if (state.latestAnalysis) {
+          renderEmissions(state.latestAnalysis);
+        }
+      });
+    }
+    const shareButton = $("#share-scenario");
+    if (shareButton) {
+      shareButton.addEventListener("click", copyScenarioLink);
+    }
     ["battery-capacity", "battery-cost"].forEach((id) => {
       const el = document.getElementById(id);
       if (el) {
@@ -1609,6 +1867,23 @@
         costEl.value = String(boot.battery.cost_aud);
       }
     }
+    if (boot && boot.ev) {
+      const kmEl = $("#ev-km");
+      const consumptionEl = $("#ev-consumption");
+      if (kmEl && boot.ev.km_per_year !== null && boot.ev.km_per_year !== undefined) {
+        kmEl.value = String(Math.min(40000, Math.max(0, Number(boot.ev.km_per_year) || 0)));
+      }
+      if (consumptionEl && boot.ev.kwh_per_100km) {
+        consumptionEl.value = String(boot.ev.kwh_per_100km);
+      }
+    }
+    if (boot && boot.state) {
+      const stateEl = $("#emissions-state");
+      if (stateEl && Array.from(stateEl.options).some((option) => option.value === boot.state)) {
+        stateEl.value = boot.state;
+      }
+    }
+    applyScenarioHash();
     if (boot && boot.csv) {
       handlePrimaryText(boot.csv, boot.label || "Embedded data");
       if (boot.household && boot.household !== "all") {

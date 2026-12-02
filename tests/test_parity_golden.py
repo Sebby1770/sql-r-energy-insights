@@ -49,6 +49,22 @@ CASES = [
     {"name": "nem12-plans", "file": "data/sample_nem12.csv", "plans": PLANS, "battery": {"capacity_kwh": 5, "cost_aud": 6000}},
     {"name": "hourly-tou", "text": HOURLY_CSV, "tou": True},
     {"name": "hourly-dedupe", "text": HOURLY_CSV, "dedupe": True, "date_order": "mdy"},
+    {
+        "name": "nem12-demand-ev",
+        "file": "data/sample_nem12.csv",
+        "tariff": {"demand_rate": 0.42, "demand_start": 16, "demand_end": 20},
+        "ev": {"km_per_year": 18000, "kwh_per_100km": 15, "charger_kw": 11},
+        "battery": {"capacity_kwh": 13.5, "cost_aud": 12000},
+        "state": "VIC",
+    },
+    {
+        "name": "hourly-demand-sa",
+        "text": HOURLY_CSV,
+        "tariff": {"demand_rate": 0.3},
+        "ev": {"km_per_year": 9000},
+        "state": "SA",
+    },
+    {"name": "daily-demand-ignored", "file": "data/sample_energy_upload.csv", "tariff": {"demand_rate": 0.5}, "state": "TAS"},
 ]
 
 JS_DRIVER = r"""
@@ -66,6 +82,8 @@ for (const c of cases) {
   const options = {};
   if (c.plans) options.plans = c.plans;
   if (c.battery) options.battery = c.battery;
+  if (c.ev) options.ev = c.ev;
+  if (c.state) options.state = c.state;
   const analysis = GS.getAnalysis(rows, c.tariff || null, c.household || "all", Boolean(c.tou), Boolean(c.dedupe), options);
   delete analysis.rows;
   out[c.name] = analysis;
@@ -82,7 +100,7 @@ def project(analysis):
     totals_keys = [
         "records", "days", "households", "grid", "solar", "consumed", "peak", "shoulder",
         "offpeak", "peak_share", "solar_share", "bill", "tariff_bill", "cost_per_kwh",
-        "tariff_bill_ex_gst", "supply_charge", "gst_amount", "first_day", "last_day",
+        "tariff_bill_ex_gst", "supply_charge", "demand_charge", "gst_amount", "first_day", "last_day",
     ]
     plans = analysis["plans"]
     return {
@@ -125,6 +143,21 @@ def project(analysis):
             analysis["what_if_battery"],
             ["capacity_kwh", "efficiency", "days", "batteries", "charged_kwh", "delivered_kwh", "cycles", "baseline_bill",
              "battery_bill", "saving_aud", "annual_saving_aud", "cost_aud", "total_cost_aud", "payback_years"],
+        ),
+        "what_if_ev": {
+            **pick(analysis["what_if_ev"], ["km_per_year", "kwh_per_100km", "charger_kw", "daily_kwh", "days", "households", "best_mode"]),
+            "modes": {
+                name: pick(mode, ["added_bill", "annual_aud", "per_100km_aud", "from_solar_kwh", "from_grid_kwh"])
+                for name, mode in analysis["what_if_ev"]["modes"].items()
+            },
+        },
+        "demand": {
+            **pick(analysis["demand"], ["rate", "start", "end", "hourly", "peak_kw", "charge"]),
+            "months": [pick(item, ["household", "month", "max_kw", "day", "hour", "days", "charge"]) for item in analysis["demand"]["months"]],
+        },
+        "emissions": pick(
+            analysis["emissions"],
+            ["state", "factor", "days", "grid_kg", "offset_kg", "net_kg", "annual_grid_t", "annual_offset_t", "annual_net_t"],
         ),
         "source": analysis["source"],
         "tou_note": analysis.get("tou_note"),
@@ -195,6 +228,8 @@ def test_python_and_browser_engines_agree(case, js_results):
         dedupe=bool(case.get("dedupe")),
         plans=case.get("plans"),
         battery=case.get("battery"),
+        ev=case.get("ev"),
+        state=case.get("state", "NSW"),
     )
     py_projection = json.loads(json.dumps(project(py)))
     js_projection = project(js_results[case["name"]])

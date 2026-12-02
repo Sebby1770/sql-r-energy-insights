@@ -64,6 +64,9 @@ def load_studio_panel(
         "{{TARIFF_EXPORT}}": f"{float(rates['export_credit']):.2f}",
         "{{TARIFF_SUPPLY}}": f"{float(rates['daily_supply']):.2f}",
         "{{TARIFF_GST}}": f"{float(rates['gst']):.2f}",
+        "{{TARIFF_DEMAND}}": f"{float(rates['demand_rate']):.2f}",
+        "{{DEMAND_START}}": f"{int(rates['demand_start'])}",
+        "{{DEMAND_END}}": f"{int(rates['demand_end'])}",
     }
     for token, value in replacements.items():
         text = text.replace(token, value)
@@ -350,6 +353,11 @@ def write_html_report(
             "capacity_kwh": battery.get("capacity_kwh"),
             "cost_aud": battery.get("cost_aud"),
         },
+        "ev": {
+            "km_per_year": (analysis.get("what_if_ev") or {}).get("km_per_year"),
+            "kwh_per_100km": (analysis.get("what_if_ev") or {}).get("kwh_per_100km"),
+        },
+        "state": (analysis.get("emissions") or {}).get("state"),
     }
 
     page = f"""<!doctype html>

@@ -46,6 +46,9 @@ def test_build_site_embeds_the_shared_panel(tmp_path):
         "analysis.js",
         "sample_energy_upload.csv",
         "sample_nem12.csv",
+        "manifest.webmanifest",
+        "icon.svg",
+        "sw.js",
         ".nojekyll",
     ):
         assert (out / name).is_file(), name
@@ -80,3 +83,34 @@ def test_python_report_links_samples_and_does_not_autoload(tmp_path):
     assert not missing, missing
     # The live studio re-runs the engine with the CLI's plans and battery settings.
     assert '"plans": [' in text and '"battery": {' in text
+
+
+def test_service_worker_precaches_every_site_file(tmp_path):
+    out = tmp_path / "site"
+    subprocess.run([sys.executable, str(ROOT / "scripts" / "build_site.py"), "--out", str(out)], check=True,
+                   capture_output=True)
+    sw = (out / "sw.js").read_text(encoding="utf-8")
+    listed = set(re.findall(r'"([^"]+)"', sw[sw.index("const FILES"): sw.index("];")]))
+    for name in listed - {"./"}:
+        assert (out / name).is_file(), f"sw.js precaches missing file {name}"
+    built = {p.name for p in out.iterdir() if p.is_file() and p.name not in {".nojekyll", "404.html", "sw.js"}}
+    assert built <= listed, f"not precached: {sorted(built - listed)}"
+    index = (out / "index.html").read_text(encoding="utf-8")
+    assert 'rel="manifest"' in index and 'register("sw.js")' in index
+
+
+def test_service_worker_cache_name_tracks_site_content(tmp_path):
+    def build(out):
+        subprocess.run([sys.executable, str(ROOT / "scripts" / "build_site.py"), "--out", str(out)],
+                       check=True, capture_output=True)
+        return re.search(r'const CACHE = "([^"]+)";', (out / "sw.js").read_text(encoding="utf-8")).group(1)
+
+    first = build(tmp_path / "a")
+    assert first.startswith("gridscope-") and first != "gridscope-dev"
+    assert build(tmp_path / "b") == first  # deterministic
+    import scripts.build_site as site  # noqa: E402  (repo root is on sys.path for tests)
+
+    out = tmp_path / "c"
+    build(out)
+    (out / "studio.css").write_text("/* changed */", encoding="utf-8")
+    assert site.stamp_service_worker(out) != first

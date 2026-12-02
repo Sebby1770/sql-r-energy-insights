@@ -14,6 +14,8 @@ sample is live on first visit.
 from __future__ import annotations
 
 import argparse
+import hashlib
+import re
 import shutil
 import sys
 from pathlib import Path
@@ -32,7 +34,31 @@ COPIES = {
     "assets/analysis.js": "analysis.js",
     "data/sample_energy_upload.csv": "sample_energy_upload.csv",
     "data/sample_nem12.csv": "sample_nem12.csv",
+    "web/manifest.webmanifest": "manifest.webmanifest",
+    "web/icon.svg": "icon.svg",
+    "web/sw.js": "sw.js",
 }
+
+
+def stamp_service_worker(out_dir: Path) -> str:
+    """Name the offline cache after a hash of everything the site ships.
+
+    Any change to a page, script or sample changes sw.js, so browsers install
+    the new worker and drop the old cache instead of serving stale files.
+    """
+    worker = out_dir / "sw.js"
+    text = worker.read_text(encoding="utf-8")
+    digest = hashlib.sha256()
+    for path in sorted(out_dir.iterdir()):
+        if path.is_file() and path.name != "sw.js":
+            digest.update(path.name.encode())
+            digest.update(path.read_bytes())
+    name = f"gridscope-{digest.hexdigest()[:12]}"
+    stamped, count = re.subn(r'const CACHE = "[^"]*";', f'const CACHE = "{name}";', text)
+    if count != 1:
+        raise SystemExit("web/sw.js must define const CACHE exactly once")
+    worker.write_text(stamped, encoding="utf-8")
+    return name
 
 
 def build(out_dir: Path) -> list[Path]:
@@ -58,6 +84,7 @@ def build(out_dir: Path) -> list[Path]:
         destination = out_dir / target
         shutil.copyfile(ROOT / source, destination)
         written.append(destination)
+    stamp_service_worker(out_dir)
     nojekyll = out_dir / ".nojekyll"
     nojekyll.write_text("", encoding="utf-8")
     written.append(nojekyll)

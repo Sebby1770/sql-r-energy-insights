@@ -34,7 +34,7 @@
  *   compare monthly_delta: shared month keys, delta_kwh = right.grid - left.grid
  */
 (function (root) {
-  const VERSION = "0.9.0";
+  const VERSION = "1.0.0";
 
   const DEFAULT_TARIFF = {
     peak: 0.4,
@@ -42,8 +42,18 @@
     offpeak: 0.18,
     export_credit: 0.08,
     daily_supply: 1.1,
-    gst: 0.1
+    gst: 0.1,
+    demand_rate: 0,
+    demand_start: 15,
+    demand_end: 21
   };
+
+  // NGA Factors 2026 (DCCEEW), scope 2, kg CO2-e/kWh; NT from the 2025 edition.
+  const EMISSION_FACTORS = { NSW: 0.6, ACT: 0.6, VIC: 0.74, QLD: 0.65, SA: 0.21, WA: 0.45, TAS: 0.21, NT: 0.56, AUS: 0.59 };
+  const EMISSION_SOURCE = "NGA Factors 2026 (DCCEEW), scope 2; NT from the 2025 edition";
+  const DEFAULT_STATE = "NSW";
+  const DEFAULT_EV = { km_per_year: 12000, kwh_per_100km: 17, charger_kw: 7.2 };
+  const EV_MODE_HOURS = { overnight: 1, solar: 12, evening: 18 };
 
   const DEFAULT_PLANS = [
     { name: "Flex Saver", peak: 0.4, shoulder: 0.28, offpeak: 0.18, export_credit: 0.08, daily_supply: 1.1 },
@@ -297,8 +307,29 @@
       offpeak: pick("offpeak", "off_peak", "offpeak_rate") ?? DEFAULT_TARIFF.offpeak,
       export_credit: pick("export_credit", "exportCredit", "export", "feed_in") ?? DEFAULT_TARIFF.export_credit,
       daily_supply: pick("daily_supply", "supply", "daily", "dailySupply") ?? DEFAULT_TARIFF.daily_supply,
-      gst: pick("gst", "gst_rate", "gstRate") ?? DEFAULT_TARIFF.gst
+      gst: pick("gst", "gst_rate", "gstRate") ?? DEFAULT_TARIFF.gst,
+      demand_rate: pick("demand_rate", "demandRate", "demand") ?? DEFAULT_TARIFF.demand_rate,
+      ...demandWindow(source)
     };
+  }
+
+  function demandWindow(source) {
+    // Hours, clamped to 0-24 and truncated like the Python engine; an empty or
+    // inverted window falls back to the default.
+    const hour = (names, fallback) => {
+      for (const name of names) {
+        if (source[name] !== undefined && source[name] !== null && source[name] !== "") {
+          return Math.trunc(Math.max(0, Math.min(24, toNumber(source[name]))));
+        }
+      }
+      return fallback;
+    };
+    const start = hour(["demand_start", "demandStart"], DEFAULT_TARIFF.demand_start);
+    const end = hour(["demand_end", "demandEnd"], DEFAULT_TARIFF.demand_end);
+    if (end <= start) {
+      return { demand_start: DEFAULT_TARIFF.demand_start, demand_end: DEFAULT_TARIFF.demand_end };
+    }
+    return { demand_start: start, demand_end: end };
   }
 
   function parseOptions(options) {
@@ -458,7 +489,7 @@
     const bucketFor = (nmi, date, hour) => {
       const key = JSON.stringify([nmi, isoDay(date), hour]);
       if (!buckets.has(key)) {
-        buckets.set(key, { nmi, date, hour, import: 0, export: 0, estimated: 0, missing: 0 });
+        buckets.set(key, { nmi, date, hour, import: 0, export: 0, estimated: 0, missing: 0, importIntervals: new Map() });
       }
       return buckets.get(key);
     };
@@ -470,7 +501,12 @@
           bucket.missing += 1;
           return;
         }
-        bucket[current.kind] += value * current.scale;
+        const kwh = value * current.scale;
+        bucket[current.kind] += kwh;
+        if (current.kind === "import") {
+          const slot = `${current.interval}|${index}`;
+          bucket.importIntervals.set(slot, (bucket.importIntervals.get(slot) || 0) + kwh);
+        }
         if (NEM12_ESTIMATED.has(flags[index])) {
           bucket.estimated += 1;
         }
@@ -593,6 +629,11 @@
       const weekday = weekdayName(bucket.date);
       const grid = bucket.import;
       const tier = touBucket(weekday, bucket.hour);
+      let demandKw = 0;
+      for (const [slot, kwh] of bucket.importIntervals.entries()) {
+        const length = Number(slot.split("|")[0]);
+        demandKw = Math.max(demandKw, (kwh * 60) / length);
+      }
       return {
         date: bucket.date,
         day: isoDay(bucket.date),
@@ -611,7 +652,8 @@
         tier_source: "interval",
         tierSource: "interval",
         estimated_intervals: bucket.estimated,
-        missing_intervals: bucket.missing
+        missing_intervals: bucket.missing,
+        demand_kw: demandKw
       };
     });
     const meta = {
@@ -778,6 +820,71 @@
     return { peak, shoulder, offpeak, solar, days: days.size };
   }
 
+  function demandSummary(rows, tariff) {
+    const rates = coerceTariff(tariff);
+    const start = rates.demand_start;
+    const end = rates.demand_end;
+    const hourly = new Map();
+    const monthDays = new Map();
+    for (const row of rows) {
+      const household = String(row.household || "Unknown");
+      const day = String(row.day || "");
+      const month = String(row.month || day.slice(0, 7));
+      const monthKeyText = household + KEY_SEP + month;
+      if (!monthDays.has(monthKeyText)) {
+        monthDays.set(monthKeyText, new Set());
+      }
+      monthDays.get(monthKeyText).add(day);
+      if (!rowHasHour(row)) {
+        continue;
+      }
+      const hour = Math.trunc(Number(row.hour));
+      const key = household + KEY_SEP + day + KEY_SEP + String(hour).padStart(2, "0");
+      let entry = hourly.get(key);
+      if (!entry) {
+        entry = { household, day, hour, measured: null, grid: 0, weekday: String(row.weekday || ""), month };
+        hourly.set(key, entry);
+      }
+      if (row.demand_kw !== null && row.demand_kw !== undefined) {
+        const demand = Number(row.demand_kw);
+        entry.measured = entry.measured === null ? demand : Math.max(entry.measured, demand);
+      }
+      entry.grid += Number(row.grid) || 0;
+    }
+    const peaks = new Map();
+    const ordered = Array.from(hourly.values()).sort((a, b) =>
+      compareText(a.household, b.household) || compareText(a.day, b.day) || a.hour - b.hour
+    );
+    for (const entry of ordered) {
+      if (entry.weekday === "Sat" || entry.weekday === "Sun" || entry.hour < start || entry.hour >= end) {
+        continue;
+      }
+      const kw = entry.measured !== null ? entry.measured : Math.max(0, entry.grid);
+      const slotKey = entry.household + KEY_SEP + entry.month;
+      const slot = peaks.get(slotKey);
+      if (!slot || kw > slot.max_kw) {
+        peaks.set(slotKey, { household: entry.household, month: entry.month, max_kw: kw, day: entry.day, hour: entry.hour });
+      }
+    }
+    let charge = 0;
+    const months = Array.from(peaks.keys()).sort(compareText).map((key) => {
+      const item = { ...peaks.get(key) };
+      item.days = (monthDays.get(key) || new Set()).size;
+      item.charge = rates.demand_rate * item.max_kw * item.days;
+      charge += item.charge;
+      return item;
+    });
+    return {
+      rate: rates.demand_rate,
+      start,
+      end,
+      hourly: hourly.size > 0,
+      peak_kw: months.length ? Math.max(...months.map((item) => item.max_kw)) : 0,
+      months,
+      charge
+    };
+  }
+
   function billComponents(rows, tariff) {
     const rates = coerceTariff(tariff);
     const sums = energySums(rows);
@@ -788,7 +895,8 @@
     const exportCredit = sums.solar * rates.export_credit;
     const days = sums.days;
     const supplyCharge = rates.daily_supply * days;
-    const exGst = energy + supplyCharge - exportCredit;
+    const demandCharge = rates.demand_rate > 0 ? demandSummary(rows, rates).charge : 0;
+    const exGst = energy + supplyCharge + demandCharge - exportCredit;
     const gstAmount = exGst * rates.gst;
     const incGst = exGst * (1 + rates.gst);
     return {
@@ -797,6 +905,8 @@
       days,
       supply_charge: supplyCharge,
       supplyCharge,
+      demand_charge: demandCharge,
+      demandCharge,
       tariff_bill_ex_gst: exGst,
       tariffBillExGst: exGst,
       gst_amount: gstAmount,
@@ -1061,6 +1171,19 @@
       });
     }
 
+    const demandCharge = Number(totals.demand_charge ?? totals.demandCharge) || 0;
+    if (demandCharge > 0.005) {
+      const saving = 0.2 * demandCharge * gstFactor;
+      const tariffBillTotal = Number(totals.tariff_bill ?? totals.tariffBill) || 1;
+      recommendations.push({
+        opportunity: "Trim the demand peak",
+        detail: `Demand charges are ${formatMoney(demandCharge * gstFactor)} on this usage. Keeping each month's peak 20% lower (staggering the oven, dryer, air-con and EV in the demand window) would save ${formatMoney(saving)}.`,
+        impact: demandCharge * gstFactor >= 0.15 * tariffBillTotal ? "high" : "medium",
+        saving_aud: saving,
+        savingAud: saving
+      });
+    }
+
     const switchSaving = Number((plans || {}).switch_saving ?? (plans || {}).switchSaving) || 0;
     const currentBill = Number((plans || {}).current_bill ?? (plans || {}).currentBill) || 0;
     if (switchSaving > 0.005 && currentBill > 0) {
@@ -1183,6 +1306,8 @@
       tariff_bill_ex_gst: components.tariff_bill_ex_gst,
       supplyCharge: components.supply_charge,
       supply_charge: components.supply_charge,
+      demand_charge: components.demand_charge,
+      demandCharge: components.demand_charge,
       gstAmount: components.gst_amount,
       gst_amount: components.gst_amount,
       first_day: days.length ? days[0] : null,
@@ -1377,6 +1502,9 @@
             }
           }
           row.grid = (Number(row.grid) || 0) - deliver;
+          if (row.demand_kw !== null && row.demand_kw !== undefined) {
+            row.demand_kw = Math.max(0, Number(row.demand_kw) - deliver);
+          }
           soc = Math.max(0, soc - deliver / eff);
           deliveredTotal += deliver;
         }
@@ -1449,8 +1577,144 @@
           target[field] = (Number(target[field]) || 0) + (Number(row[field]) || 0);
         }
       }
+      if (row.demand_kw !== null && row.demand_kw !== undefined) {
+        const current = target.demand_kw;
+        target.demand_kw = current === null || current === undefined
+          ? Number(row.demand_kw)
+          : Math.max(Number(current), Number(row.demand_kw));
+      }
     }
     return order.map((key) => grouped.get(key));
+  }
+
+  function addEvLoad(rows, mode, kmPerYear, kwhPer100km, chargerKw) {
+    const chargeMode = mode || "overnight";
+    if (!Object.prototype.hasOwnProperty.call(EV_MODE_HOURS, chargeMode)) {
+      throw new Error(`Unknown EV charging mode: ${chargeMode}.`);
+    }
+    const km = kmPerYear === undefined ? DEFAULT_EV.km_per_year : kmPerYear;
+    const consumption = kwhPer100km === undefined ? DEFAULT_EV.kwh_per_100km : kwhPer100km;
+    const charger = Math.max(0, Number(chargerKw === undefined ? DEFAULT_EV.charger_kw : chargerKw) || 0);
+    const adjusted = rows.map((row) => ({ ...row }));
+    const dailyKwh = ((Math.max(0, Number(km) || 0) / 365) * Math.max(0, Number(consumption) || 0)) / 100;
+    let fromSolar = 0;
+    let fromGrid = 0;
+    const days = new Map();
+    adjusted.forEach((row, index) => {
+      const key = String(row.household || "Unknown") + KEY_SEP + String(row.day || "");
+      if (!days.has(key)) {
+        days.set(key, []);
+      }
+      days.get(key).push(index);
+    });
+    for (const indexes of days.values()) {
+      indexes.sort((a, b) => ((rowHasHour(adjusted[a]) ? Number(adjusted[a].hour) : -1) - (rowHasHour(adjusted[b]) ? Number(adjusted[b].hour) : -1)) || a - b);
+    }
+    const pick = (indexes, hour) => {
+      for (const index of indexes) {
+        if (rowHasHour(adjusted[index]) && Math.trunc(Number(adjusted[index].hour)) === hour) {
+          return index;
+        }
+      }
+      return indexes[0];
+    };
+    const chargeGrid = (indexes, hour, kwh) => {
+      if (kwh <= 0) {
+        return;
+      }
+      const row = adjusted[pick(indexes, hour)];
+      const tier = touBucket(String(row.weekday || ""), hour);
+      row[tier] = (Number(row[tier]) || 0) + kwh;
+      row.grid = (Number(row.grid) || 0) + kwh;
+      row.consumed = (Number(row.consumed) || 0) + kwh;
+      if (rowHasHour(row)) {
+        const base = row.demand_kw === null || row.demand_kw === undefined ? (Number(row.grid) || 0) - kwh : Number(row.demand_kw);
+        row.demand_kw = Math.max(0, base) + Math.min(charger, kwh);
+      }
+    };
+    for (const indexes of days.values()) {
+      let need = dailyKwh;
+      if (chargeMode === "solar") {
+        for (const index of indexes) {
+          if (need <= 0) {
+            break;
+          }
+          const take = Math.min(positive(adjusted[index].solar), need);
+          if (take > 0) {
+            adjusted[index].solar = (Number(adjusted[index].solar) || 0) - take;
+            need -= take;
+            fromSolar += take;
+          }
+        }
+        chargeGrid(indexes, EV_MODE_HOURS.overnight, need);
+        fromGrid += need;
+      } else {
+        chargeGrid(indexes, EV_MODE_HOURS[chargeMode], need);
+        fromGrid += need;
+      }
+    }
+    return { rows: adjusted, daily_kwh: dailyKwh, from_solar_kwh: fromSolar, from_grid_kwh: fromGrid };
+  }
+
+  function whatIfEv(rows, tariff, kmPerYear, kwhPer100km, chargerKw) {
+    const rates = coerceTariff(tariff);
+    const km = Math.max(0, Number(kmPerYear === undefined ? DEFAULT_EV.km_per_year : kmPerYear) || 0);
+    const consumption = Math.max(0, Number(kwhPer100km === undefined ? DEFAULT_EV.kwh_per_100km : kwhPer100km) || 0);
+    const charger = Math.max(0, Number(chargerKw === undefined ? DEFAULT_EV.charger_kw : chargerKw) || 0);
+    const baseline = estimateBill(rows, rates);
+    const days = new Set(rows.map((row) => row.day)).size;
+    const households = new Set(rows.map((row) => String(row.household || "Unknown"))).size;
+    const kmInData = (km * days) / 365 * households;
+    const modes = {};
+    for (const mode of ["overnight", "solar", "evening"]) {
+      const result = addEvLoad(rows, mode, km, consumption, charger);
+      const added = estimateBill(result.rows, rates) - baseline;
+      modes[mode] = {
+        added_bill: added,
+        annual_aud: days ? (added * 365) / days : 0,
+        per_100km_aud: kmInData > 0 ? added / (kmInData / 100) : 0,
+        from_solar_kwh: result.from_solar_kwh,
+        from_grid_kwh: result.from_grid_kwh
+      };
+    }
+    const names = ["overnight", "solar", "evening"];
+    const best = names.reduce((winner, name) => (modes[name].added_bill < modes[winner].added_bill ? name : winner), names[0]);
+    return {
+      km_per_year: km,
+      kwh_per_100km: consumption,
+      charger_kw: charger,
+      daily_kwh: ((km / 365) * consumption) / 100,
+      days,
+      households,
+      modes,
+      best_mode: km > 0 ? best : null
+    };
+  }
+
+  function emissions(rows, state) {
+    const code = String(state || DEFAULT_STATE).trim().toUpperCase();
+    if (!Object.prototype.hasOwnProperty.call(EMISSION_FACTORS, code)) {
+      throw new Error(`Unknown state '${state}'; use one of ${Object.keys(EMISSION_FACTORS).join(", ")}.`);
+    }
+    const factor = EMISSION_FACTORS[code];
+    const grid = sum(rows, "grid");
+    const solar = sum(rows, "solar");
+    const days = new Set(rows.map((row) => row.day)).size;
+    const scale = days ? 365 / days : 0;
+    const gridKg = grid * factor;
+    const offsetKg = solar * factor;
+    return {
+      state: code,
+      factor,
+      source: EMISSION_SOURCE,
+      days,
+      grid_kg: gridKg,
+      offset_kg: offsetKg,
+      net_kg: gridKg - offsetKg,
+      annual_grid_t: (gridKg * scale) / 1000,
+      annual_offset_t: (offsetKg * scale) / 1000,
+      annual_net_t: ((gridKg - offsetKg) * scale) / 1000
+    };
   }
 
   function monthGridAndBill(rows, rates) {
@@ -1571,6 +1835,8 @@
     const whatIfSolar = whatIfSolarSelf(filtered, rates, 0.5);
     const battery = { ...DEFAULT_BATTERY, cost_aud: null, ...(extra.battery || {}) };
     const whatIfBatteryResult = whatIfBattery(filtered, rates, battery.capacity_kwh, battery.efficiency, battery.cost_aud);
+    const ev = { ...DEFAULT_EV, ...(extra.ev || {}) };
+    const whatIfEvResult = whatIfEv(filtered, rates, ev.km_per_year, ev.kwh_per_100km, ev.charger_kw);
     const intervalRows = filtered.filter((row) => row.tier_source === "interval").length;
     return {
       rows: filtered,
@@ -1599,7 +1865,11 @@
       what_if_solar: whatIfSolar,
       whatIfSolar,
       what_if_battery: whatIfBatteryResult,
-      whatIfBattery: whatIfBatteryResult
+      whatIfBattery: whatIfBatteryResult,
+      what_if_ev: whatIfEvResult,
+      whatIfEv: whatIfEvResult,
+      demand: demandSummary(filtered, rates),
+      emissions: emissions(filtered, extra.state || DEFAULT_STATE)
     };
   }
 
@@ -1715,6 +1985,10 @@
     DEFAULT_TARIFF,
     DEFAULT_PLANS,
     DEFAULT_BATTERY,
+    DEFAULT_EV,
+    DEFAULT_STATE,
+    EMISSION_FACTORS,
+    EMISSION_SOURCE,
     TIER_SPLIT,
     WEEKDAYS,
     parseCsv,
@@ -1730,6 +2004,10 @@
     dailySeries,
     simulateBattery,
     whatIfBattery,
+    demandSummary,
+    addEvLoad,
+    whatIfEv,
+    emissions,
     parseDateAndHour,
     parseEnergyCsv,
     normaliseRows,

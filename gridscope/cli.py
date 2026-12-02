@@ -9,7 +9,10 @@ from pathlib import Path
 
 from gridscope.analysis import (
     DEFAULT_BATTERY,
+    DEFAULT_EV,
+    DEFAULT_STATE,
     DEFAULT_TARIFF,
+    EMISSION_FACTORS,
     VERSION,
     GridScopeError,
     apply_tou,
@@ -73,6 +76,17 @@ def build_parser() -> argparse.ArgumentParser:
         help="GST rate applied to energy + supply - export (default: 0.10)",
     )
     parser.add_argument(
+        "--tariff-demand",
+        type=float,
+        default=DEFAULT_TARIFF["demand_rate"],
+        help="Demand charge in AUD per kW per day on each month's weekday-window peak (default: 0)",
+    )
+    parser.add_argument(
+        "--demand-window",
+        default=f"{int(DEFAULT_TARIFF['demand_start'])}-{int(DEFAULT_TARIFF['demand_end'])}",
+        help="Weekday demand window as START-END hours (default: 15-21)",
+    )
+    parser.add_argument(
         "--tou",
         action="store_true",
         help="Retier grid kWh from hour using NSW-style weekday windows",
@@ -108,6 +122,25 @@ def build_parser() -> argparse.ArgumentParser:
         type=float,
         default=None,
         help="Installed battery cost in AUD; adds a payback estimate",
+    )
+    parser.add_argument(
+        "--ev-km",
+        type=float,
+        default=DEFAULT_EV["km_per_year"],
+        help="Kilometres a year for the EV what-if (default: 12000; 0 to skip)",
+    )
+    parser.add_argument(
+        "--ev-kwh-per-100km",
+        type=float,
+        default=DEFAULT_EV["kwh_per_100km"],
+        help="EV consumption in kWh per 100 km (default: 17)",
+    )
+    parser.add_argument(
+        "--state",
+        type=str.upper,
+        choices=tuple(EMISSION_FACTORS),
+        default=DEFAULT_STATE,
+        help="Grid for emission factors (default: NSW)",
     )
     parser.add_argument("--version", action="version", version=f"GridScope {VERSION}")
     return parser
@@ -158,6 +191,33 @@ def _print_summary(analysis: dict, comparison: dict | None, source: dict | None 
     switch = float((analysis.get("plans") or {}).get("switch_saving") or 0)
     if switch > 0.005:
         print(f"Switch save ${switch:.2f}")
+    demand = analysis.get("demand") or {}
+    if float(demand.get("rate") or 0) > 0:
+        if demand.get("hourly"):
+            print(
+                f"Demand      ${float(totals.get('demand_charge') or 0):.2f} "
+                f"(peak {float(demand.get('peak_kw') or 0):.2f} kW, weekdays "
+                f"{demand.get('start')}-{demand.get('end')}h)"
+            )
+        else:
+            print("Demand      not billed: daily data has no time of day")
+    ev = analysis.get("what_if_ev") or {}
+    if ev.get("best_mode"):
+        modes = ev["modes"]
+        print(
+            f"EV          {float(ev['km_per_year']):,.0f} km/yr: "
+            + " · ".join(
+                f"{name} ${float(modes[name]['annual_aud']):.0f}/yr"
+                for name in ("overnight", "solar", "evening")
+            )
+        )
+    footprint = analysis.get("emissions") or {}
+    if footprint:
+        print(
+            f"Emissions   {float(footprint['annual_grid_t']):.2f} t CO2-e/yr from the grid "
+            f"({footprint['state']} {float(footprint['factor']):.2f} kg/kWh), "
+            f"solar export offsets {float(footprint['annual_offset_t']):.2f} t"
+        )
     battery = analysis.get("what_if_battery") or {}
     if battery.get("capacity_kwh"):
         line = (
@@ -194,7 +254,14 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
 
+    try:
+        demand_start, demand_end = (float(part) for part in args.demand_window.split("-", 1))
+    except ValueError:
+        parser.error("--demand-window must look like 15-21")
     tariff = {
+        "demand_rate": args.tariff_demand,
+        "demand_start": demand_start,
+        "demand_end": demand_end,
         "peak": args.tariff_peak,
         "shoulder": args.tariff_shoulder,
         "offpeak": args.tariff_offpeak,
@@ -221,6 +288,8 @@ def main(argv: list[str] | None = None) -> int:
                 "efficiency": args.battery_efficiency,
                 "cost_aud": args.battery_cost,
             },
+            ev={"km_per_year": args.ev_km, "kwh_per_100km": args.ev_kwh_per_100km},
+            state=args.state,
         )
         comparison = None
         if args.compare:
