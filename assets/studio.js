@@ -145,7 +145,12 @@
       gst: num("tariff-gst", defaults.gst),
       demand_rate: num("tariff-demand", defaults.demand_rate),
       demand_start: num("tariff-demand-start", defaults.demand_start),
-      demand_end: num("tariff-demand-end", defaults.demand_end)
+      demand_end: num("tariff-demand-end", defaults.demand_end),
+      peak_start: num("tariff-peak-start", defaults.peak_start),
+      peak_end: num("tariff-peak-end", defaults.peak_end),
+      shoulder_start: num("tariff-shoulder-start", defaults.shoulder_start),
+      shoulder_end: num("tariff-shoulder-end", defaults.shoulder_end),
+      weekend_tier: (document.getElementById("tariff-weekend") || {}).value || defaults.weekend_tier
     };
   }
 
@@ -178,13 +183,22 @@
       "tariff-gst": rates.gst,
       "tariff-demand": rates.demand_rate,
       "tariff-demand-start": rates.demand_start,
-      "tariff-demand-end": rates.demand_end
+      "tariff-demand-end": rates.demand_end,
+      "tariff-peak-start": rates.peak_start,
+      "tariff-peak-end": rates.peak_end,
+      "tariff-shoulder-start": rates.shoulder_start,
+      "tariff-shoulder-end": rates.shoulder_end
     };
+    const hourFields = /-(start|end)$/;
     for (const [id, value] of Object.entries(mapping)) {
       const el = document.getElementById(id);
       if (el && document.activeElement !== el) {
-        el.value = id.startsWith("tariff-demand-") ? String(Math.trunc(Number(value))) : Number(value).toFixed(2);
+        el.value = hourFields.test(id) ? String(Math.trunc(Number(value))) : Number(value).toFixed(2);
       }
+    }
+    const weekendEl = document.getElementById("tariff-weekend");
+    if (weekendEl && rates.weekend_tier) {
+      weekendEl.value = rates.weekend_tier;
     }
   }
 
@@ -555,6 +569,11 @@
     demand: "tariff-demand",
     ds: "tariff-demand-start",
     de: "tariff-demand-end",
+    ps: "tariff-peak-start",
+    pe: "tariff-peak-end",
+    ss: "tariff-shoulder-start",
+    se: "tariff-shoulder-end",
+    wk: "tariff-weekend",
     battery: "battery-capacity",
     cost: "battery-cost",
     ev: "ev-km",
@@ -627,6 +646,118 @@
       return;
     }
     setStatus("ok", "The address bar now holds the scenario link (settings only, not your data).");
+  }
+
+  function renderTariffFit(analysis) {
+    const card = $("#tariff-fit");
+    if (!card || !analysis) {
+      return;
+    }
+    const fit = analysis.tariff_fit || analysis.tariffFit;
+    const hasBills = (analysis.totals || {}).bill !== null && (analysis.totals || {}).bill !== undefined;
+    if (!fit || (!fit.ok && !hasBills)) {
+      card.hidden = true;
+      return;
+    }
+    card.hidden = false;
+    const summary = $("#tariff-fit-summary");
+    const rates = $("#tariff-fit-rates");
+    const warnings = $("#tariff-fit-warnings");
+    const apply = $("#apply-fit");
+    if (!fit.ok) {
+      summary.textContent = `Your file has a bill column, but no tariff could be fitted: ${fit.reason}`;
+      rates.innerHTML = "";
+      warnings.innerHTML = "";
+      if (apply) {
+        apply.hidden = true;
+      }
+      return;
+    }
+    const tariff = fit.tariff;
+    summary.textContent = `From ${GS().formatNumber(fit.days, 0)} billed days, your bills match these rates (R² ${GS().formatNumber(fit.r2, 3)}, typical error ${fit.rmse < 0.005 ? "under 1¢" : GS().formatMoney(fit.rmse)} a day). Confidence: ${fit.confidence}.`;
+    const rate = (value) => `$${Number(value).toFixed(3)}`;
+    const items = fit.method === "blended"
+      ? [["Energy (blended)", `${rate(tariff.peak)}/kWh`]]
+      : [["Peak", `${rate(tariff.peak)}/kWh`], ["Shoulder", `${rate(tariff.shoulder)}/kWh`], ["Off-peak", `${rate(tariff.offpeak)}/kWh`]];
+    items.push(["Daily supply", `${rate(tariff.daily_supply)}/day`]);
+    items.push(["Feed-in", fit.export_fitted ? `${rate(tariff.export_credit)}/kWh` : "not estimable (no export)"]);
+    rates.innerHTML = items.map(([name, value]) => `<dt>${escapeHtml(name)}</dt><dd>${escapeHtml(value)}</dd>`).join("");
+    warnings.innerHTML = (fit.warnings || []).map((text) => `<li>${escapeHtml(text)}</li>`).join("");
+    if (apply) {
+      apply.hidden = false;
+    }
+  }
+
+  function applyFittedTariff() {
+    const fit = state.latestAnalysis && (state.latestAnalysis.tariff_fit || state.latestAnalysis.tariffFit);
+    if (!fit || !fit.ok) {
+      return;
+    }
+    const current = readTariff();
+    const next = { ...current, ...fit.tariff };
+    if (!fit.export_fitted) {
+      next.export_credit = current.export_credit;
+    }
+    const mapping = {
+      "tariff-peak": next.peak,
+      "tariff-shoulder": next.shoulder,
+      "tariff-offpeak": next.offpeak,
+      "tariff-supply": next.daily_supply,
+      "tariff-export": next.export_credit
+    };
+    for (const [id, value] of Object.entries(mapping)) {
+      const el = document.getElementById(id);
+      if (el) {
+        el.value = Number(value).toFixed(3);
+      }
+    }
+    refreshView();
+    setStatus("ok", "Applied the rates fitted from your bill column.");
+  }
+
+  function drawBillBreakdown(analysis) {
+    const totals = analysis.totals || {};
+    const rates = analysis.tariff || {};
+    const gst = Number(rates.gst) || 0;
+    const parts = [
+      ["Peak", (Number(totals.peak) || 0) * (Number(rates.peak) || 0), colors.ember],
+      ["Shoulder", (Number(totals.shoulder) || 0) * (Number(rates.shoulder) || 0), colors.copper],
+      ["Off-peak", (Number(totals.offpeak) || 0) * (Number(rates.offpeak) || 0), colors.cyan],
+      ["Supply", Number(totals.supply_charge ?? totals.supplyCharge) || 0, colors.violet],
+      ["Demand", Number(totals.demand_charge ?? totals.demandCharge) || 0, colors.red],
+      ["Feed-in credit", -(Number(totals.solar) || 0) * (Number(rates.export_credit) || 0), colors.phosphor]
+    ].filter(([, value]) => Math.abs(value) > 0.005);
+    const exGst = parts.reduce((total, [, value]) => total + value, 0);
+    parts.push(["GST", exGst * gst, colors.muted]);
+    const total = Number(totals.tariff_bill ?? totals.tariffBill) || 0;
+    if (!parts.length || total === 0 && exGst === 0) {
+      return emptyChart("No bill to break down.");
+    }
+    const width = 760;
+    const rowHeight = 30;
+    const pad = { top: 12, right: 120, bottom: 12, left: 120 };
+    const steps = [];
+    let running = 0;
+    for (const [label, value, color] of parts) {
+      steps.push({ label, value, color, from: running, to: running + value });
+      running += value;
+    }
+    steps.push({ label: "Total", value: running, color: colors.ink, from: 0, to: running, total: true });
+    const min = Math.min(0, ...steps.map((step) => Math.min(step.from, step.to)));
+    const max = Math.max(1, ...steps.map((step) => Math.max(step.from, step.to)));
+    const height = pad.top + pad.bottom + steps.length * rowHeight;
+    const x = (value) => pad.left + ((value - min) / (max - min)) * (width - pad.left - pad.right);
+    const bars = steps.map((step, index) => {
+      const y = pad.top + index * rowHeight;
+      const left = Math.min(x(step.from), x(step.to));
+      const barWidth = Math.max(2, Math.abs(x(step.to) - x(step.from)));
+      const amount = step.total ? GS().formatMoney(step.value) : `${step.value < 0 ? "−" : "+"}${GS().formatMoney(Math.abs(step.value))}`;
+      return `<text x="${pad.left - 10}" y="${y + 19}" text-anchor="end" font-size="12" fill="${colors.muted}">${escapeHtml(step.label)}</text>
+        <rect x="${left.toFixed(1)}" y="${y + 6}" width="${barWidth.toFixed(1)}" height="${rowHeight - 12}" rx="4" fill="${step.color}" fill-opacity="${step.total ? 0.9 : 0.85}" />
+        <text x="${(Math.max(x(step.from), x(step.to)) + 8).toFixed(1)}" y="${y + 19}" font-size="12" fill="${colors.ink}">${escapeHtml(amount)}</text>`;
+    }).join("");
+    const label = `Bill breakdown: ${steps.map((step) => `${step.label} ${GS().formatMoney(step.value)}`).join(", ")}.`;
+    return svgFrame(width, height, `<line x1="${x(0)}" x2="${x(0)}" y1="${pad.top}" y2="${height - pad.bottom}" stroke="${colors.line}" />${bars}`, label);
   }
 
   function renderCoverage(coverage) {
@@ -1282,6 +1413,7 @@
       what_if_ev: state.latestAnalysis.what_if_ev,
       demand: state.latestAnalysis.demand,
       emissions: state.latestAnalysis.emissions,
+      tariff_fit: state.latestAnalysis.tariff_fit,
       daily: state.latestAnalysis.daily,
       source: { ...(state.meta || {}), ...(state.latestAnalysis.source || {}) },
       version: GS().VERSION
@@ -1405,6 +1537,11 @@
     renderWeekend(analysis.weekend);
     renderEmissions(analysis);
     renderDemand(analysis);
+    renderTariffFit(analysis);
+    const breakdown = $("#bill-breakdown");
+    if (breakdown) {
+      breakdown.innerHTML = drawBillBreakdown(analysis);
+    }
     renderCoverage(analysis.coverage);
     renderQuality(analysis.quality);
     renderTouNote(analysis);
@@ -1781,7 +1918,7 @@
       dedupeToggle.addEventListener("change", refreshView);
     }
 
-    ["tariff-peak", "tariff-shoulder", "tariff-offpeak", "tariff-export", "tariff-supply", "tariff-gst", "tariff-demand", "tariff-demand-start", "tariff-demand-end"].forEach((id) => {
+    ["tariff-peak", "tariff-shoulder", "tariff-offpeak", "tariff-export", "tariff-supply", "tariff-gst", "tariff-demand", "tariff-demand-start", "tariff-demand-end", "tariff-peak-start", "tariff-peak-end", "tariff-shoulder-start", "tariff-shoulder-end"].forEach((id) => {
       const el = document.getElementById(id);
       if (el) {
         el.addEventListener("input", scheduleRefresh);
@@ -1804,6 +1941,14 @@
           renderEmissions(state.latestAnalysis);
         }
       });
+    }
+    const weekendSelect = $("#tariff-weekend");
+    if (weekendSelect) {
+      weekendSelect.addEventListener("change", refreshView);
+    }
+    const applyFit = $("#apply-fit");
+    if (applyFit) {
+      applyFit.addEventListener("click", applyFittedTariff);
     }
     const shareButton = $("#share-scenario");
     if (shareButton) {

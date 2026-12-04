@@ -67,6 +67,10 @@ def load_studio_panel(
         "{{TARIFF_DEMAND}}": f"{float(rates['demand_rate']):.2f}",
         "{{DEMAND_START}}": f"{int(rates['demand_start'])}",
         "{{DEMAND_END}}": f"{int(rates['demand_end'])}",
+        "{{PEAK_START}}": f"{int(rates['peak_start'])}",
+        "{{PEAK_END}}": f"{int(rates['peak_end'])}",
+        "{{SHOULDER_START}}": f"{int(rates['shoulder_start'])}",
+        "{{SHOULDER_END}}": f"{int(rates['shoulder_end'])}",
     }
     for token, value in replacements.items():
         text = text.replace(token, value)

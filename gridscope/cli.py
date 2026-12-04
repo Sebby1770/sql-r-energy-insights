@@ -87,6 +87,27 @@ def build_parser() -> argparse.ArgumentParser:
         help="Weekday demand window as START-END hours (default: 15-21)",
     )
     parser.add_argument(
+        "--peak-window",
+        default=f"{int(DEFAULT_TARIFF['peak_start'])}-{int(DEFAULT_TARIFF['peak_end'])}",
+        help="Weekday peak hours as START-END for your tariff (default: 14-20)",
+    )
+    parser.add_argument(
+        "--shoulder-window",
+        default=f"{int(DEFAULT_TARIFF['shoulder_start'])}-{int(DEFAULT_TARIFF['shoulder_end'])}",
+        help="Weekday shoulder hours as START-END, outside peak (default: 7-22)",
+    )
+    parser.add_argument(
+        "--weekend",
+        choices=("offpeak", "shoulder", "peak", "weekday"),
+        default=DEFAULT_TARIFF["weekend_tier"],
+        help="How weekends are tiered (default: offpeak; 'weekday' = same as weekdays)",
+    )
+    parser.add_argument(
+        "--use-fitted-tariff",
+        action="store_true",
+        help="Bill with the rates fitted from the file's bill column (tariff detective)",
+    )
+    parser.add_argument(
         "--tou",
         action="store_true",
         help="Retier grid kWh from hour using NSW-style weekday windows",
@@ -218,6 +239,19 @@ def _print_summary(analysis: dict, comparison: dict | None, source: dict | None 
             f"({footprint['state']} {float(footprint['factor']):.2f} kg/kWh), "
             f"solar export offsets {float(footprint['annual_offset_t']):.2f} t"
         )
+    fit = analysis.get("tariff_fit") or {}
+    if fit.get("ok"):
+        rates = fit["tariff"]
+        energy = (
+            f"energy ${rates['peak']:.3f}"
+            if fit["method"] == "blended"
+            else f"peak ${rates['peak']:.3f} · shoulder ${rates['shoulder']:.3f} · off-peak ${rates['offpeak']:.3f}"
+        )
+        feed_in = f" · feed-in ${rates['export_credit']:.3f}" if fit["export_fitted"] else ""
+        print(
+            f"Fitted      {energy} · supply ${rates['daily_supply']:.3f}/day{feed_in} "
+            f"(R² {fit['r2']:.3f}, {fit['confidence']} confidence, {fit['days']} days)"
+        )
     battery = analysis.get("what_if_battery") or {}
     if battery.get("capacity_kwh"):
         line = (
@@ -254,14 +288,25 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
 
-    try:
-        demand_start, demand_end = (float(part) for part in args.demand_window.split("-", 1))
-    except ValueError:
-        parser.error("--demand-window must look like 15-21")
+    def window(value: str, flag: str, example: str) -> tuple[float, float]:
+        try:
+            start, end = (float(part) for part in value.split("-", 1))
+        except ValueError:
+            parser.error(f"{flag} must look like {example}")
+        return start, end
+
+    demand_start, demand_end = window(args.demand_window, "--demand-window", "15-21")
+    peak_start, peak_end = window(args.peak_window, "--peak-window", "14-20")
+    shoulder_start, shoulder_end = window(args.shoulder_window, "--shoulder-window", "7-22")
     tariff = {
         "demand_rate": args.tariff_demand,
         "demand_start": demand_start,
         "demand_end": demand_end,
+        "peak_start": peak_start,
+        "peak_end": peak_end,
+        "shoulder_start": shoulder_start,
+        "shoulder_end": shoulder_end,
+        "weekend_tier": args.weekend,
         "peak": args.tariff_peak,
         "shoulder": args.tariff_shoulder,
         "offpeak": args.tariff_offpeak,
@@ -275,6 +320,16 @@ def main(argv: list[str] | None = None) -> int:
         source_text = read_text_file(input_path)
         rows, source = parse_energy_text_details(source_text, date_order=args.date_order)
         plans = load_plans_file(args.plans_file) if args.plans_file else None
+        if args.use_fitted_tariff:
+            from gridscope.analysis import fit_tariff
+
+            fit = fit_tariff(rows, tariff["gst"])
+            if not fit.get("ok"):
+                raise GridScopeError(f"Cannot fit a tariff: {fit.get('reason')}")
+            fitted = dict(fit["tariff"])
+            if not fit["export_fitted"]:
+                fitted.pop("export_credit", None)
+            tariff.update(fitted)
         analysis = get_analysis(
             rows,
             tariff=tariff,
