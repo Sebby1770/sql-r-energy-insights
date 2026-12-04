@@ -1,3 +1,14 @@
+# GridScope 1.1 — Your tariff
+
+| Decision | Choice | Why |
+| --- | --- | --- |
+| Windows | Peak and shoulder `[start, end)` hours plus a weekend rule on every tariff and plan | Covers the common AU TOU shapes; defaults equal the old fixed windows |
+| Re-tiering | Only NEM12/TOU rows, from their grid kWh, once per analysis and per plan with different windows | Their kWh has a time; CSV tier columns don't |
+| Detective | Household-day least squares, non-negative active set, blended fallback, confidence + warnings | Recovers real rates when the data allows, and says so when it doesn't |
+| Supply | Per household-day | Each household pays its own; the old per-calendar-day count under-billed multi-household files |
+
+---
+
 # GridScope 1.0 — Real bills
 
 **From:** 0.9.0 (NEM12, battery, seasonal anomalies)

@@ -14,7 +14,7 @@
  *     soc * efficiency into import (peak, shoulder, off-peak)
  *   energy = peak*peak + shoulder*shoulder + offpeak*offpeak
  *   export = solar * export_credit
- *   ex_gst = energy + daily_supply * distinct_days - export
+ *   ex_gst = energy + daily_supply * household_days + demand - export
  *   tariff bill (inc GST) = ex_gst * (1 + gst)
  *   compare: delta_kwh = right.grid - left.grid; shared_days = |days ∩ days|
  *     join household+day when both sides have >1 household, else day
@@ -34,7 +34,7 @@
  *   compare monthly_delta: shared month keys, delta_kwh = right.grid - left.grid
  */
 (function (root) {
-  const VERSION = "1.0.0";
+  const VERSION = "1.1.0";
 
   const DEFAULT_TARIFF = {
     peak: 0.4,
@@ -45,8 +45,16 @@
     gst: 0.1,
     demand_rate: 0,
     demand_start: 15,
-    demand_end: 21
+    demand_end: 21,
+    peak_start: 14,
+    peak_end: 20,
+    shoulder_start: 7,
+    shoulder_end: 22,
+    weekend_tier: "offpeak"
   };
+  const WEEKEND_TIERS = ["offpeak", "shoulder", "peak", "weekday"];
+  const TIME_TIERED = ["interval", "tou"];
+  const TARIFF_FIT_MIN_CONFIDENT_DAYS = 30;
 
   // NGA Factors 2026 (DCCEEW), scope 2, kg CO2-e/kWh; NT from the 2025 edition.
   const EMISSION_FACTORS = { NSW: 0.6, ACT: 0.6, VIC: 0.74, QLD: 0.65, SA: 0.21, WA: 0.45, TAS: 0.21, NT: 0.56, AUS: 0.59 };
@@ -309,8 +317,46 @@
       daily_supply: pick("daily_supply", "supply", "daily", "dailySupply") ?? DEFAULT_TARIFF.daily_supply,
       gst: pick("gst", "gst_rate", "gstRate") ?? DEFAULT_TARIFF.gst,
       demand_rate: pick("demand_rate", "demandRate", "demand") ?? DEFAULT_TARIFF.demand_rate,
-      ...demandWindow(source)
+      ...demandWindow(source),
+      ...touWindowsFrom(source)
     };
+  }
+
+  function touWindowsFrom(source) {
+    const hour = (names, fallback) => {
+      for (const name of names) {
+        if (source[name] !== undefined && source[name] !== null && source[name] !== "") {
+          return Math.trunc(Math.max(0, Math.min(24, toNumber(source[name]))));
+        }
+      }
+      return fallback;
+    };
+    const result = {
+      peak_start: hour(["peak_start", "peakStart"], DEFAULT_TARIFF.peak_start),
+      peak_end: hour(["peak_end", "peakEnd"], DEFAULT_TARIFF.peak_end),
+      shoulder_start: hour(["shoulder_start", "shoulderStart"], DEFAULT_TARIFF.shoulder_start),
+      shoulder_end: hour(["shoulder_end", "shoulderEnd"], DEFAULT_TARIFF.shoulder_end)
+    };
+    for (const [startKey, endKey] of [["peak_start", "peak_end"], ["shoulder_start", "shoulder_end"]]) {
+      if (result[endKey] < result[startKey]) {
+        result[startKey] = DEFAULT_TARIFF[startKey];
+        result[endKey] = DEFAULT_TARIFF[endKey];
+      }
+    }
+    let weekend = null;
+    for (const name of ["weekend_tier", "weekendTier", "weekend"]) {
+      if (source[name] !== undefined && source[name] !== null && source[name] !== "") {
+        weekend = String(source[name]).trim().toLowerCase();
+        break;
+      }
+    }
+    result.weekend_tier = WEEKEND_TIERS.includes(weekend) ? weekend : DEFAULT_TARIFF.weekend_tier;
+    return result;
+  }
+
+  function touWindowKey(rates) {
+    const source = rates || DEFAULT_TARIFF;
+    return [source.peak_start, source.peak_end, source.shoulder_start, source.shoulder_end, source.weekend_tier].join("|");
   }
 
   function demandWindow(source) {
@@ -697,36 +743,54 @@
     return rows.reduce((total, row) => total + (Number(row[key]) || 0), 0);
   }
 
-  function touBucket(weekday, hour) {
-    if (weekday === "Sat" || weekday === "Sun") {
-      return "offpeak";
+  function touBucket(weekday, hour, rates) {
+    const windows = rates || DEFAULT_TARIFF;
+    if ((weekday === "Sat" || weekday === "Sun") && windows.weekend_tier !== "weekday") {
+      return windows.weekend_tier;
     }
-    if (hour >= 14 && hour <= 19) {
+    if (hour >= windows.peak_start && hour < windows.peak_end) {
       return "peak";
     }
-    if ((hour >= 7 && hour <= 13) || hour === 20 || hour === 21) {
+    if (hour >= windows.shoulder_start && hour < windows.shoulder_end) {
       return "shoulder";
     }
     return "offpeak";
+  }
+
+  function retier(rows, tariff) {
+    const rates = coerceTariff(tariff);
+    return rows.map((row) => {
+      const copied = { ...row };
+      if (TIME_TIERED.includes(copied.tier_source) && rowHasHour(copied)) {
+        const energy = copied.grid === null || copied.grid === undefined ? Number(copied.consumed) || 0 : Number(copied.grid) || 0;
+        const bucket = touBucket(String(copied.weekday || ""), Math.trunc(Number(copied.hour)), rates);
+        copied.peak = bucket === "peak" ? energy : 0;
+        copied.shoulder = bucket === "shoulder" ? energy : 0;
+        copied.offpeak = bucket === "offpeak" ? energy : 0;
+        copied.consumed = energy;
+      }
+      return copied;
+    });
   }
 
   function rowHasHour(row) {
     return row.hour !== null && row.hour !== undefined;
   }
 
-  function applyTou(rows) {
+  function applyTou(rows, tariff) {
+    const rates = coerceTariff(tariff);
     const materialised = rows.map((row) => ({ ...row }));
     if (!materialised.length || !materialised.some(rowHasHour)) {
       return materialised;
     }
     return materialised.map((row) => {
-      if (row.tier_source === "csv" || row.tier_source === "interval" || !rowHasHour(row)) {
+      if (row.tier_source === "csv" || row.tier_source === "interval" || row.tier_source === "tou" || !rowHasHour(row)) {
         return row;
       }
-      const hour = Number(row.hour);
+      const hour = Math.trunc(Number(row.hour));
       const energy = row.grid === null || row.grid === undefined ? Number(row.consumed) || 0 : Number(row.grid) || 0;
-      const bucket = touBucket(row.weekday, hour);
-      const next = { ...row, peak: 0, shoulder: 0, offpeak: 0 };
+      const bucket = touBucket(row.weekday, hour, rates);
+      const next = { ...row, peak: 0, shoulder: 0, offpeak: 0, tier_source: "tou", tierSource: "tou" };
       next[bucket] = energy;
       next.consumed = next.peak + next.shoulder + next.offpeak;
       return next;
@@ -810,14 +874,16 @@
     let offpeak = 0;
     let solar = 0;
     const days = new Set();
+    const householdDays = new Set();
     for (const row of rows) {
       peak += Number(row.peak) || 0;
       shoulder += Number(row.shoulder) || 0;
       offpeak += Number(row.offpeak) || 0;
       solar += Number(row.solar) || 0;
       days.add(row.day);
+      householdDays.add(String(row.household || "Unknown") + KEY_SEP + String(row.day));
     }
-    return { peak, shoulder, offpeak, solar, days: days.size };
+    return { peak, shoulder, offpeak, solar, days: days.size, supplyDays: householdDays.size };
   }
 
   function demandSummary(rows, tariff) {
@@ -894,7 +960,8 @@
       sums.offpeak * rates.offpeak;
     const exportCredit = sums.solar * rates.export_credit;
     const days = sums.days;
-    const supplyCharge = rates.daily_supply * days;
+    // Each household pays its own daily supply charge.
+    const supplyCharge = rates.daily_supply * sums.supplyDays;
     const demandCharge = rates.demand_rate > 0 ? demandSummary(rows, rates).charge : 0;
     const exGst = energy + supplyCharge + demandCharge - exportCredit;
     const gstAmount = exGst * rates.gst;
@@ -1587,7 +1654,8 @@
     return order.map((key) => grouped.get(key));
   }
 
-  function addEvLoad(rows, mode, kmPerYear, kwhPer100km, chargerKw) {
+  function addEvLoad(rows, mode, kmPerYear, kwhPer100km, chargerKw, tariff) {
+    const windowRates = coerceTariff(tariff);
     const chargeMode = mode || "overnight";
     if (!Object.prototype.hasOwnProperty.call(EV_MODE_HOURS, chargeMode)) {
       throw new Error(`Unknown EV charging mode: ${chargeMode}.`);
@@ -1623,7 +1691,7 @@
         return;
       }
       const row = adjusted[pick(indexes, hour)];
-      const tier = touBucket(String(row.weekday || ""), hour);
+      const tier = touBucket(String(row.weekday || ""), hour, windowRates);
       row[tier] = (Number(row[tier]) || 0) + kwh;
       row.grid = (Number(row.grid) || 0) + kwh;
       row.consumed = (Number(row.consumed) || 0) + kwh;
@@ -1667,7 +1735,7 @@
     const kmInData = (km * days) / 365 * households;
     const modes = {};
     for (const mode of ["overnight", "solar", "evening"]) {
-      const result = addEvLoad(rows, mode, km, consumption, charger);
+      const result = addEvLoad(rows, mode, km, consumption, charger, rates);
       const added = estimateBill(result.rows, rates) - baseline;
       modes[mode] = {
         added_bill: added,
@@ -1737,9 +1805,11 @@
     }
     const source = plans === null || plans === undefined ? DEFAULT_PLANS : plans;
     const currentBill = current ? estimateBill(rows, { ...current, gst: gstRate }) : null;
+    const baseWindows = touWindowKey(current ? coerceTariff(current) : null);
     const scored = source.map((plan) => {
       const rates = coerceTariff({ ...plan, gst: gstRate });
-      const bill = estimateBill(rows, rates);
+      const planRows = touWindowKey(rates) === baseWindows ? rows : retier(rows, rates);
+      const bill = estimateBill(planRows, rates);
       return {
         name: plan.name || "Plan",
         tariff: rates,
@@ -1770,6 +1840,193 @@
     };
   }
 
+  function solveLinear(matrix, vector) {
+    const size = vector.length;
+    const a = matrix.map((row, index) => row.concat([vector[index]]));
+    let scale = 0;
+    for (let index = 0; index < size; index += 1) {
+      scale = Math.max(scale, Math.abs(a[index][index]));
+    }
+    scale = scale || 1;
+    for (let column = 0; column < size; column += 1) {
+      let pivot = column;
+      for (let r = column + 1; r < size; r += 1) {
+        if (Math.abs(a[r][column]) > Math.abs(a[pivot][column])) {
+          pivot = r;
+        }
+      }
+      if (Math.abs(a[pivot][column]) <= 1e-10 * scale) {
+        return null;
+      }
+      if (pivot !== column) {
+        const swap = a[column];
+        a[column] = a[pivot];
+        a[pivot] = swap;
+      }
+      for (let r = column + 1; r < size; r += 1) {
+        const factor = a[r][column] / a[column][column];
+        if (factor !== 0) {
+          for (let c = column; c <= size; c += 1) {
+            a[r][c] -= factor * a[column][c];
+          }
+        }
+      }
+    }
+    const solution = new Array(size).fill(0);
+    for (let r = size - 1; r >= 0; r -= 1) {
+      let total = a[r][size];
+      for (let c = r + 1; c < size; c += 1) {
+        total -= a[r][c] * solution[c];
+      }
+      solution[r] = total / a[r][r];
+    }
+    return solution;
+  }
+
+  function leastSquares(features, targets, columns) {
+    const size = columns.length;
+    const normal = Array.from({ length: size }, () => new Array(size).fill(0));
+    const rhs = new Array(size).fill(0);
+    features.forEach((x, row) => {
+      const y = targets[row];
+      for (let i = 0; i < size; i += 1) {
+        const xi = x[columns[i]];
+        rhs[i] += xi * y;
+        for (let j = 0; j < size; j += 1) {
+          normal[i][j] += xi * x[columns[j]];
+        }
+      }
+    });
+    return solveLinear(normal, rhs);
+  }
+
+  function fitTariff(rows, gst) {
+    const gstRate = gst === null || gst === undefined ? DEFAULT_TARIFF.gst : Math.max(0, Number(gst) || 0);
+    const days = new Map();
+    let splitOnly = true;
+    for (const row of rows) {
+      if (row.bill === null || row.bill === undefined) {
+        continue;
+      }
+      const household = String(row.household || "Unknown");
+      const day = String(row.day || "");
+      const key = household + KEY_SEP + day;
+      if (!days.has(key)) {
+        days.set(key, { household, day, values: [0, 0, 0, 0, 0] });
+      }
+      const entry = days.get(key).values;
+      entry[0] += Number(row.peak) || 0;
+      entry[1] += Number(row.shoulder) || 0;
+      entry[2] += Number(row.offpeak) || 0;
+      entry[3] += Number(row.solar) || 0;
+      entry[4] += Number(row.bill);
+      if (row.tier_source !== "split") {
+        splitOnly = false;
+      }
+    }
+    if (!days.size) {
+      return { ok: false, reason: "No bill column to fit." };
+    }
+    const ordered = Array.from(days.values())
+      .sort((a, b) => compareText(a.household, b.household) || compareText(a.day, b.day))
+      .map((item) => item.values);
+    const features = ordered.map((d) => [d[0], d[1], d[2], 1, -d[3], d[0] + d[1] + d[2]]);
+    const targets = ordered.map((d) => d[4] / (1 + gstRate));
+    const hasSolar = ordered.some((d) => d[3] > 0);
+    const columnsFor = (method) => (method === "tou" ? [0, 1, 2] : [5]).concat([3], hasSolar ? [4] : []);
+    let method = splitOnly ? "blended" : "tou";
+    let columns = columnsFor(method);
+    const pinned = [];
+    let coefficients = null;
+    for (;;) {
+      if (ordered.length < columns.length + 2) {
+        return { ok: false, reason: `Need at least ${columns.length + 2} billed days to fit; found ${ordered.length}.` };
+      }
+      coefficients = leastSquares(features, targets, columns);
+      if (coefficients === null) {
+        if (method === "tou") {
+          method = "blended";
+          columns = columnsFor(method).filter((c) => !pinned.includes(c));
+          continue;
+        }
+        return { ok: false, reason: "The bill column cannot be explained by tier usage." };
+      }
+      let worst = 0;
+      for (let i = 1; i < columns.length; i += 1) {
+        if (coefficients[i] < coefficients[worst]) {
+          worst = i;
+        }
+      }
+      if (coefficients[worst] >= 0) {
+        break;
+      }
+      const dropped = columns[worst];
+      pinned.push(dropped);
+      columns = columns.filter((c) => c !== dropped);
+      if (!columns.length) {
+        return { ok: false, reason: "No non-negative tariff fits these bills." };
+      }
+    }
+    const fitted = new Map(columns.map((column, index) => [column, coefficients[index]]));
+    const energyRates = method === "blended"
+      ? [fitted.get(5) || 0, fitted.get(5) || 0, fitted.get(5) || 0]
+      : [fitted.get(0) || 0, fitted.get(1) || 0, fitted.get(2) || 0];
+    const tariff = {
+      peak: energyRates[0],
+      shoulder: energyRates[1],
+      offpeak: energyRates[2],
+      daily_supply: fitted.get(3) || 0,
+      export_credit: fitted.get(4) || 0,
+      gst: gstRate
+    };
+    const predicted = features.map((x) => {
+      let total = 0;
+      columns.forEach((column, index) => {
+        total += coefficients[index] * x[column];
+      });
+      return total * (1 + gstRate);
+    });
+    const actual = ordered.map((d) => d[4]);
+    const meanBill = actual.reduce((sumBill, value) => sumBill + value, 0) / actual.length;
+    let ssRes = 0;
+    let ssTot = 0;
+    let maxAbs = 0;
+    actual.forEach((value, index) => {
+      ssRes += (value - predicted[index]) ** 2;
+      ssTot += (value - meanBill) ** 2;
+      maxAbs = Math.max(maxAbs, Math.abs(value - predicted[index]));
+    });
+    const r2 = ssTot > 0 ? 1 - ssRes / ssTot : 1;
+    const names = { 0: "peak", 1: "shoulder", 2: "offpeak", 3: "daily_supply", 4: "export_credit", 5: "energy" };
+    const warnings = [];
+    if (ordered.length < TARIFF_FIT_MIN_CONFIDENT_DAYS) {
+      warnings.push(`Only ${ordered.length} billed days; treat the individual rates as rough.`);
+    }
+    if (method === "tou" && !(tariff.peak >= tariff.shoulder && tariff.shoulder >= tariff.offpeak)) {
+      warnings.push("The fitted rates are not ordered peak >= shoulder >= off-peak: the tiers move together in this file, so only the total is reliable.");
+    }
+    if (r2 < 0.98) {
+      warnings.push(`The fit explains ${(r2 * 100).toFixed(1)}% of bill variation; other charges may apply.`);
+    }
+    if (pinned.length) {
+      warnings.push(`Pinned at zero to keep rates non-negative: ${pinned.map((c) => names[c]).join(", ")}.`);
+    }
+    return {
+      ok: true,
+      confidence: warnings.length ? "low" : "high",
+      warnings,
+      method,
+      days: ordered.length,
+      tariff,
+      export_fitted: hasSolar && fitted.has(4),
+      pinned_zero: pinned.map((c) => names[c]),
+      r2,
+      rmse: Math.sqrt(ssRes / actual.length),
+      max_abs_error: maxAbs,
+      mean_bill: meanBill
+    };
+  }
+
   function getAnalysis(rows, tariff, household, tou, dedupe, options) {
     const extra = options || {};
     const rates = coerceTariff(tariff);
@@ -1780,7 +2037,7 @@
       const hasHour = filtered.some(rowHasHour);
       const eligible = filtered.filter((row) => row.tier_source !== "csv" && row.tier_source !== "interval" && rowHasHour(row)).length;
       const intervalRows = filtered.some((row) => row.tier_source === "interval");
-      filtered = applyTou(filtered);
+      filtered = applyTou(filtered, rates);
       if (!hasHour) {
         touNote = "TOU skipped: no hour on every row.";
       } else if (!eligible && intervalRows) {
@@ -1795,6 +2052,7 @@
     if (dedupe) {
       filtered = dedupeRows(filtered);
     }
+    filtered = retier(filtered, rates);
     const rowsByMonth = new Map();
     const rowsByGroup = new Map();
     for (const row of filtered) {
@@ -1838,6 +2096,7 @@
     const ev = { ...DEFAULT_EV, ...(extra.ev || {}) };
     const whatIfEvResult = whatIfEv(filtered, rates, ev.km_per_year, ev.kwh_per_100km, ev.charger_kw);
     const intervalRows = filtered.filter((row) => row.tier_source === "interval").length;
+    const tariffFit = fitTariff(filtered, rates.gst);
     return {
       rows: filtered,
       monthly,
@@ -1869,7 +2128,9 @@
       what_if_ev: whatIfEvResult,
       whatIfEv: whatIfEvResult,
       demand: demandSummary(filtered, rates),
-      emissions: emissions(filtered, extra.state || DEFAULT_STATE)
+      emissions: emissions(filtered, extra.state || DEFAULT_STATE),
+      tariff_fit: tariffFit,
+      tariffFit
     };
   }
 
@@ -2004,6 +2265,9 @@
     dailySeries,
     simulateBattery,
     whatIfBattery,
+    retier,
+    fitTariff,
+    touBucket,
     demandSummary,
     addEvLoad,
     whatIfEv,

@@ -275,3 +275,40 @@ def test_cli_rejects_a_bad_demand_window(capsys):
     with pytest.raises(SystemExit):
         main([str(SAMPLE), "--demand-window", "evening"])
     assert "--demand-window must look like 15-21" in capsys.readouterr().err
+
+
+DAILY_SAMPLE = ROOT / "data" / "sample_energy_upload.csv"
+
+
+def test_cli_prints_the_fitted_tariff_and_can_bill_with_it(tmp_path, capsys):
+    assert main([str(DAILY_SAMPLE)]) == 0
+    out = capsys.readouterr().out
+    assert "Fitted      peak $0.410 · shoulder $0.290 · off-peak $0.190 · supply $1.050/day · feed-in $0.070" in out
+    assert "high confidence, 1460 days" in out
+    payload_path = tmp_path / "fitted.json"
+    assert main([str(DAILY_SAMPLE), "--use-fitted-tariff", "--json", str(payload_path)]) == 0
+    payload = json.loads(payload_path.read_text(encoding="utf-8"))
+    assert payload["tariff"]["peak"] == pytest.approx(0.41, abs=0.001)
+    # Billing with the fitted tariff reproduces the file's own bills.
+    assert payload["totals"]["tariff_bill"] == pytest.approx(payload["totals"]["bill"], rel=1e-3)
+
+
+def test_cli_tou_window_flags(tmp_path):
+    payload_path = tmp_path / "windows.json"
+    code = main(
+        [str(NEM12_SAMPLE), "--peak-window", "15-21", "--shoulder-window", "7-23", "--weekend", "shoulder",
+         "--json", str(payload_path)]
+    )
+    assert code == 0
+    payload = json.loads(payload_path.read_text(encoding="utf-8"))
+    assert (payload["tariff"]["peak_start"], payload["tariff"]["peak_end"]) == (15, 21)
+    assert payload["tariff"]["weekend_tier"] == "shoulder"
+    default_path = tmp_path / "default.json"
+    assert main([str(NEM12_SAMPLE), "--json", str(default_path)]) == 0
+    default = json.loads(default_path.read_text(encoding="utf-8"))
+    assert payload["totals"]["peak"] != pytest.approx(default["totals"]["peak"])
+
+
+def test_cli_use_fitted_tariff_needs_bills(capsys):
+    assert main([str(NEM12_SAMPLE), "--use-fitted-tariff"]) == 1
+    assert "Cannot fit a tariff: No bill column to fit." in capsys.readouterr().err

@@ -24,7 +24,7 @@ Keep both copies aligned when changing parse rules or math.
     off-peak); saving = bill(before) - bill(after); annual = saving * 365 / days
   * energy = peak*peak_rate + shoulder*shoulder_rate + offpeak*offpeak_rate
   * export = solar * export_credit
-  * ex_gst = energy + daily_supply * distinct_days - export
+  * ex_gst = energy + daily_supply * household_days + demand - export
   * tariff bill (inc GST) = ex_gst * (1 + gst)
   * compare: delta_kwh = right.grid - left.grid; shared_days = |days ∩ days|
     join household+day when both sides have >1 household, else day
@@ -53,9 +53,9 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any, Iterable, Mapping
 
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 
-DEFAULT_TARIFF: dict[str, float] = {
+DEFAULT_TARIFF: dict[str, Any] = {
     "peak": 0.40,
     "shoulder": 0.28,
     "offpeak": 0.18,
@@ -67,10 +67,23 @@ DEFAULT_TARIFF: dict[str, float] = {
     "demand_rate": 0.0,
     "demand_start": 15.0,
     "demand_end": 21.0,
+    # Time-of-use windows (weekday hours, [start, end)). Peak wins over
+    # shoulder; anything else is off-peak. Weekends are off-peak by default
+    # ("shoulder", "peak" or "weekday" to treat them like weekdays).
+    "peak_start": 14.0,
+    "peak_end": 20.0,
+    "shoulder_start": 7.0,
+    "shoulder_end": 22.0,
+    "weekend_tier": "offpeak",
 }
 
-# Rate keys are clamped at >= 0; the demand window keys are hours of the day.
+# Rate keys are clamped at >= 0; window keys are hours of the day.
 DEMAND_WINDOW_KEYS = ("demand_start", "demand_end")
+TOU_WINDOW_KEYS = ("peak_start", "peak_end", "shoulder_start", "shoulder_end")
+WEEKEND_TIERS = ("offpeak", "shoulder", "peak", "weekday")
+# Rows whose tiers came from the time of each kWh, so a tariff's own windows
+# can re-tier them.
+TIME_TIERED = ("interval", "tou")
 
 # Scope 2 (location-based) grid factors, kg CO2-e per kWh, from the Australian
 # National Greenhouse Accounts Factors 2026 (DCCEEW), Table 1. The 2026 table
@@ -324,6 +337,10 @@ def coerce_tariff(tariff: Mapping[str, Any] | None = None) -> dict[str, float]:
         "demand_rate": ("demand_rate", "demandRate", "demand"),
         "demand_start": ("demand_start", "demandStart"),
         "demand_end": ("demand_end", "demandEnd"),
+        "peak_start": ("peak_start", "peakStart"),
+        "peak_end": ("peak_end", "peakEnd"),
+        "shoulder_start": ("shoulder_start", "shoulderStart"),
+        "shoulder_end": ("shoulder_end", "shoulderEnd"),
     }
     for key, names in aliases.items():
         raw = None
@@ -334,14 +351,37 @@ def coerce_tariff(tariff: Mapping[str, Any] | None = None) -> dict[str, float]:
         parsed = to_number(raw if raw is not None else DEFAULT_TARIFF[key])
         if raw is None:
             parsed = DEFAULT_TARIFF[key]
-        if key in DEMAND_WINDOW_KEYS:
+        if key in DEMAND_WINDOW_KEYS or key in TOU_WINDOW_KEYS:
             result[key] = float(int(max(0.0, min(24.0, parsed))))
         else:
             result[key] = parsed if parsed >= 0 else 0.0
     if result["demand_end"] <= result["demand_start"]:
         result["demand_start"] = DEFAULT_TARIFF["demand_start"]
         result["demand_end"] = DEFAULT_TARIFF["demand_end"]
+    # An inverted window falls back to the default; start == end means "none".
+    for start_key, end_key in (("peak_start", "peak_end"), ("shoulder_start", "shoulder_end")):
+        if result[end_key] < result[start_key]:
+            result[start_key] = DEFAULT_TARIFF[start_key]
+            result[end_key] = DEFAULT_TARIFF[end_key]
+    weekend = None
+    for name in ("weekend_tier", "weekendTier", "weekend"):
+        if name in source and source[name] not in (None, ""):
+            weekend = str(source[name]).strip().lower()
+            break
+    result["weekend_tier"] = weekend if weekend in WEEKEND_TIERS else DEFAULT_TARIFF["weekend_tier"]
     return result
+
+
+def tou_windows(rates: Mapping[str, Any] | None) -> tuple[Any, ...]:
+    """The (peak, shoulder, weekend) window settings of a coerced tariff."""
+    source = DEFAULT_TARIFF if rates is None else rates
+    return (
+        int(source["peak_start"]),
+        int(source["peak_end"]),
+        int(source["shoulder_start"]),
+        int(source["shoulder_end"]),
+        str(source["weekend_tier"]),
+    )
 
 
 def parse_csv_rows(text: str) -> list[list[str]]:
@@ -534,22 +574,57 @@ def _sum(rows: Iterable[Mapping[str, Any]], key: str) -> float:
     return float(sum(float(row.get(key) or 0) for row in rows))
 
 
-def tou_bucket(weekday: str, hour: int) -> str:
-    if weekday in TOU_WEEKEND:
-        return "offpeak"
-    if 14 <= hour <= 19:
+def tou_bucket(weekday: str, hour: int, rates: Mapping[str, Any] | None = None) -> str:
+    """Peak, shoulder or off-peak for a weekday name and hour.
+
+    ``rates`` is a coerced tariff carrying TOU windows; without it the default
+    windows apply (weekday 14-20 peak, 7-22 shoulder, weekends off-peak).
+    """
+    peak_start, peak_end, shoulder_start, shoulder_end, weekend = tou_windows(rates)
+    if weekday in TOU_WEEKEND and weekend != "weekday":
+        return weekend
+    if peak_start <= hour < peak_end:
         return "peak"
-    if 7 <= hour <= 13 or hour in (20, 21):
+    if shoulder_start <= hour < shoulder_end:
         return "shoulder"
     return "offpeak"
 
 
-def apply_tou(rows: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
+def retier(
+    rows: Iterable[Mapping[str, Any]], tariff: Mapping[str, Any] | None = None
+) -> list[dict[str, Any]]:
+    """Copy rows, re-tiering time-tiered rows (NEM12, TOU-applied) by a tariff's windows.
+
+    Each such row's grid kWh goes wholly into the tier its hour falls in.
+    Rows whose tiers came from CSV columns or the 44/34/22 split are copied
+    unchanged, because their kWh has no time of day.
+    """
+    rates = coerce_tariff(tariff)
+    result: list[dict[str, Any]] = []
+    for row in rows:
+        copied = dict(row)
+        if copied.get("tier_source") in TIME_TIERED and copied.get("hour") is not None:
+            grid_value = copied.get("grid")
+            energy = float(copied.get("consumed") or 0) if grid_value is None else float(grid_value or 0)
+            bucket = tou_bucket(str(copied.get("weekday") or ""), int(copied["hour"]), rates)
+            copied["peak"] = energy if bucket == "peak" else 0.0
+            copied["shoulder"] = energy if bucket == "shoulder" else 0.0
+            copied["offpeak"] = energy if bucket == "offpeak" else 0.0
+            copied["consumed"] = energy
+        result.append(copied)
+    return result
+
+
+def apply_tou(
+    rows: Iterable[Mapping[str, Any]], tariff: Mapping[str, Any] | None = None
+) -> list[dict[str, Any]]:
     """Retier grid (or consumed) into peak/shoulder/off-peak from weekday hour.
 
-    Rows that already have CSV peak/shoulder/off-peak columns are left alone.
-    If no row has an hour, the list is returned unchanged.
+    Uses the tariff's TOU windows (defaults without one) and marks the rows
+    ``tier_source = "tou"``. Rows that already have CSV peak/shoulder/off-peak
+    columns are left alone. If no row has an hour, the list is returned unchanged.
     """
+    rates = coerce_tariff(tariff)
     materialised = [dict(row) for row in rows]
     if not materialised:
         return materialised
@@ -558,7 +633,7 @@ def apply_tou(rows: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
 
     result: list[dict[str, Any]] = []
     for row in materialised:
-        if row.get("tier_source") in ("csv", "interval") or row.get("hour") is None:
+        if row.get("tier_source") in ("csv", "interval", "tou") or row.get("hour") is None:
             result.append(row)
             continue
         hour = int(row["hour"])
@@ -567,7 +642,7 @@ def apply_tou(rows: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
             energy = float(row.get("consumed") or 0)
         else:
             energy = float(grid_value or 0)
-        bucket = tou_bucket(str(row.get("weekday") or ""), hour)
+        bucket = tou_bucket(str(row.get("weekday") or ""), hour, rates)
         peak = shoulder = offpeak = 0.0
         if bucket == "peak":
             peak = energy
@@ -579,6 +654,7 @@ def apply_tou(rows: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
         row["shoulder"] = shoulder
         row["offpeak"] = offpeak
         row["consumed"] = peak + shoulder + offpeak
+        row["tier_source"] = "tou"
         result.append(row)
     return result
 
@@ -728,7 +804,10 @@ def _bill_components(
     )
     export = _sum(materialised, "solar") * rates["export_credit"]
     days = len({row.get("day") for row in materialised})
-    supply = rates["daily_supply"] * days
+    # Every household pays its own daily supply charge, so a file with four
+    # households over a year carries 4 x 365 supply days, not 365.
+    supply_days = len({(str(row.get("household") or "Unknown"), row.get("day")) for row in materialised})
+    supply = rates["daily_supply"] * supply_days
     demand = 0.0
     if float(rates.get("demand_rate") or 0) > 0:
         demand = demand_summary(materialised, rates)["charge"]
@@ -738,6 +817,7 @@ def _bill_components(
         "energy": energy,
         "export": export,
         "days": float(days),
+        "supply_days": float(supply_days),
         "supply_charge": supply,
         "demand_charge": demand,
         "tariff_bill_ex_gst": ex_gst,
@@ -1476,6 +1556,7 @@ def add_ev_load(
     km_per_year: float = DEFAULT_EV["km_per_year"],
     kwh_per_100km: float = DEFAULT_EV["kwh_per_100km"],
     charger_kw: float = DEFAULT_EV["charger_kw"],
+    tariff: Mapping[str, Any] | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, float]]:
     """Copy rows and add one EV's daily charging to every household-day.
 
@@ -1489,6 +1570,7 @@ def add_ev_load(
     if mode not in EV_MODE_HOURS:
         raise GridScopeError(f"Unknown EV charging mode: {mode}.")
     adjusted = [dict(row) for row in rows]
+    window_rates = coerce_tariff(tariff)
     daily_kwh = max(0.0, float(km_per_year or 0)) / 365.0 * max(0.0, float(kwh_per_100km or 0)) / 100.0
     charger = max(0.0, float(charger_kw or 0))
     from_solar = 0.0
@@ -1504,7 +1586,7 @@ def add_ev_load(
         if kwh <= 0:
             return
         row = adjusted[pick(indexes, hour)]
-        tier = tou_bucket(str(row.get("weekday") or ""), hour)
+        tier = tou_bucket(str(row.get("weekday") or ""), hour, window_rates)
         row[tier] = float(row.get(tier) or 0) + kwh
         row["grid"] = float(row.get("grid") or 0) + kwh
         row["consumed"] = float(row.get("consumed") or 0) + kwh
@@ -1550,7 +1632,7 @@ def what_if_ev(
     km_in_data = km * days / 365.0 * households
     modes: dict[str, dict[str, Any]] = {}
     for mode in ("overnight", "solar", "evening"):
-        adjusted, energy = add_ev_load(materialised, mode, km_per_year, kwh_per_100km, charger_kw)
+        adjusted, energy = add_ev_load(materialised, mode, km_per_year, kwh_per_100km, charger_kw, rates)
         added = estimate_bill(adjusted, rates) - baseline
         modes[mode] = {
             "added_bill": added,
@@ -1641,11 +1723,15 @@ def compare_plans(
     if gst_rate < 0:
         gst_rate = 0.0
     source_plans = list(DEFAULT_PLANS if plans is None else plans)
+    base_windows = tou_windows(coerce_tariff(current) if current is not None else None)
     scored: list[dict[str, Any]] = []
     for plan in source_plans:
         name = str(plan.get("name") or "Plan")
         rates = coerce_tariff({**dict(plan), "gst": gst_rate})
-        bill = estimate_bill(materialised, rates)
+        # Rows arrive tiered by the current tariff's windows (or the defaults);
+        # a plan with different TOU windows bills the same kWh by its own.
+        plan_rows = materialised if tou_windows(rates) == base_windows else retier(materialised, rates)
+        bill = estimate_bill(plan_rows, rates)
         scored.append(
             {
                 "name": name,
@@ -1707,6 +1793,163 @@ def load_plans_file(path: str | Path) -> list[dict[str, Any]]:
     return plans
 
 
+def _solve_linear(matrix: list[list[float]], vector: list[float]) -> list[float] | None:
+    """Gaussian elimination with partial pivoting; None when (near) singular."""
+    size = len(vector)
+    a = [list(row) + [vector[index]] for index, row in enumerate(matrix)]
+    scale = max((abs(a[index][index]) for index in range(size)), default=0.0) or 1.0
+    for column in range(size):
+        pivot = max(range(column, size), key=lambda r: abs(a[r][column]))
+        if abs(a[pivot][column]) <= 1e-10 * scale:
+            return None
+        if pivot != column:
+            a[column], a[pivot] = a[pivot], a[column]
+        for r in range(column + 1, size):
+            factor = a[r][column] / a[column][column]
+            if factor != 0.0:
+                for c in range(column, size + 1):
+                    a[r][c] -= factor * a[column][c]
+    solution = [0.0] * size
+    for r in range(size - 1, -1, -1):
+        total = a[r][size]
+        for c in range(r + 1, size):
+            total -= a[r][c] * solution[c]
+        solution[r] = total / a[r][r]
+    return solution
+
+
+def _least_squares(features: list[list[float]], targets: list[float], columns: list[int]) -> list[float] | None:
+    size = len(columns)
+    normal = [[0.0] * size for _ in range(size)]
+    rhs = [0.0] * size
+    for x, y in zip(features, targets):
+        for i in range(size):
+            xi = x[columns[i]]
+            rhs[i] += xi * y
+            for j in range(size):
+                normal[i][j] += xi * x[columns[j]]
+    return _solve_linear(normal, rhs)
+
+
+TARIFF_FIT_NAMES = ("peak", "shoulder", "offpeak", "daily_supply", "export_credit")
+TARIFF_FIT_MIN_CONFIDENT_DAYS = 30
+
+
+def fit_tariff(rows: Iterable[Mapping[str, Any]], gst: float | None = None) -> dict[str, Any]:
+    """Work out the tariff behind a file's bill column ("tariff detective").
+
+    Each household-day with a bill becomes one equation:
+        bill / (1 + gst) = peak*p + shoulder*s + offpeak*o + supply - export*e
+    solved by least squares with every rate kept >= 0 (a negative estimate is
+    pinned to 0 and the rest refitted). When the tiers are proportional (a
+    file split 44/34/22 from one total) they cannot be told apart, so one
+    blended energy rate is fitted instead; with no solar, the export credit is
+    not estimable and is left out.
+    """
+    gst_rate = DEFAULT_TARIFF["gst"] if gst is None else max(0.0, float(gst))
+    days: dict[tuple[str, str], list[Any]] = {}
+    split_only = True
+    for row in rows:
+        if row.get("bill") is None:
+            continue
+        key = (str(row.get("household") or "Unknown"), str(row.get("day") or ""))
+        entry = days.setdefault(key, [0.0, 0.0, 0.0, 0.0, 0.0])
+        entry[0] += float(row.get("peak") or 0)
+        entry[1] += float(row.get("shoulder") or 0)
+        entry[2] += float(row.get("offpeak") or 0)
+        entry[3] += float(row.get("solar") or 0)
+        entry[4] += float(row["bill"])
+        if row.get("tier_source") != "split":
+            split_only = False
+    if not days:
+        return {"ok": False, "reason": "No bill column to fit."}
+    ordered = [days[key] for key in sorted(days)]
+    features = [[d[0], d[1], d[2], 1.0, -d[3], d[0] + d[1] + d[2]] for d in ordered]
+    targets = [d[4] / (1.0 + gst_rate) for d in ordered]
+    has_solar = any(d[3] > 0 for d in ordered)
+
+    def columns_for(method: str) -> list[int]:
+        energy = [0, 1, 2] if method == "tou" else [5]
+        return energy + [3] + ([4] if has_solar else [])
+
+    method = "blended" if split_only else "tou"
+    columns = columns_for(method)
+    pinned: list[int] = []
+    coefficients: list[float] | None = None
+    while True:
+        if len(ordered) < len(columns) + 2:
+            return {"ok": False, "reason": f"Need at least {len(columns) + 2} billed days to fit; found {len(ordered)}."}
+        coefficients = _least_squares(features, targets, columns)
+        if coefficients is None:
+            if method == "tou":
+                method = "blended"
+                columns = [c for c in columns_for(method) if c not in pinned]
+                continue
+            return {"ok": False, "reason": "The bill column cannot be explained by tier usage."}
+        worst = min(range(len(columns)), key=lambda i: coefficients[i])
+        if coefficients[worst] >= 0:
+            break
+        pinned.append(columns[worst])
+        columns = [c for c in columns if c != columns[worst]]
+        if not columns:
+            return {"ok": False, "reason": "No non-negative tariff fits these bills."}
+
+    fitted = dict(zip(columns, coefficients))
+    if method == "blended":
+        blended = fitted.get(5, 0.0)
+        energy_rates = (blended, blended, blended)
+    else:
+        energy_rates = (fitted.get(0, 0.0), fitted.get(1, 0.0), fitted.get(2, 0.0))
+    tariff = {
+        "peak": energy_rates[0],
+        "shoulder": energy_rates[1],
+        "offpeak": energy_rates[2],
+        "daily_supply": fitted.get(3, 0.0),
+        "export_credit": fitted.get(4, 0.0),
+        "gst": gst_rate,
+    }
+    predicted = [
+        sum(coefficient * x[column] for column, coefficient in zip(columns, coefficients)) * (1.0 + gst_rate)
+        for x in features
+    ]
+    actual = [d[4] for d in ordered]
+    mean_bill = sum(actual) / len(actual)
+    ss_res = sum((a - p) ** 2 for a, p in zip(actual, predicted))
+    ss_tot = sum((a - mean_bill) ** 2 for a in actual)
+    names = {0: "peak", 1: "shoulder", 2: "offpeak", 3: "daily_supply", 4: "export_credit", 5: "energy"}
+    r2 = 1.0 - ss_res / ss_tot if ss_tot > 0 else 1.0
+    warnings: list[str] = []
+    if len(ordered) < TARIFF_FIT_MIN_CONFIDENT_DAYS:
+        warnings.append(
+            f"Only {len(ordered)} billed days; treat the individual rates as rough."
+        )
+    if method == "tou" and not (tariff["peak"] >= tariff["shoulder"] >= tariff["offpeak"]):
+        warnings.append(
+            "The fitted rates are not ordered peak >= shoulder >= off-peak: the tiers move "
+            "together in this file, so only the total is reliable."
+        )
+    if r2 < 0.98:
+        warnings.append(f"The fit explains {r2 * 100:.1f}% of bill variation; other charges may apply.")
+    if pinned:
+        warnings.append(
+            "Pinned at zero to keep rates non-negative: " + ", ".join(names[c] for c in pinned) + "."
+        )
+    return {
+        "ok": True,
+        "confidence": "high" if not warnings else "low",
+        "warnings": warnings,
+        "method": method,
+        "days": len(ordered),
+        "tariff": tariff,
+        "export_fitted": has_solar and 4 in fitted,
+        "pinned_zero": [names[c] for c in pinned],
+        "r2": r2,
+        "rmse": (ss_res / len(actual)) ** 0.5,
+        "max_abs_error": max(abs(a - p) for a, p in zip(actual, predicted)),
+        "mean_bill": mean_bill,
+    }
+
+
 def get_analysis(
     rows: Iterable[Mapping[str, Any]],
     tariff: Mapping[str, Any] | None = None,
@@ -1732,7 +1975,7 @@ def get_analysis(
             and row.get("hour") is not None
         )
         interval_rows = any(row.get("tier_source") == "interval" for row in filtered)
-        filtered = apply_tou(filtered)
+        filtered = apply_tou(filtered, rates)
         if not has_hour:
             tou_note = "TOU skipped: no hour on every row."
         elif eligible == 0 and interval_rows:
@@ -1744,6 +1987,8 @@ def get_analysis(
             tou_note = f"TOU applied to {eligible} rows."
     if dedupe:
         filtered = dedupe_rows(filtered)
+    # Time-tiered rows follow this tariff's own TOU windows from here on.
+    filtered = retier(filtered, rates)
     rows_by_month: dict[str, list[dict[str, Any]]] = {}
     rows_by_group: dict[str, list[dict[str, Any]]] = {}
     for row in filtered:
@@ -1820,6 +2065,7 @@ def get_analysis(
         ),
         "demand": demand_summary(filtered, rates),
         "emissions": emissions(filtered, state),
+        "tariff_fit": fit_tariff(filtered, rates["gst"]),
     }
 
 
@@ -1974,6 +2220,7 @@ def serialise_analysis(analysis: Mapping[str, Any]) -> dict[str, Any]:
         "what_if_ev": analysis.get("what_if_ev"),
         "demand": analysis.get("demand"),
         "emissions": analysis.get("emissions"),
+        "tariff_fit": analysis.get("tariff_fit"),
         "source": analysis.get("source"),
         "daily": analysis.get("daily"),
     }

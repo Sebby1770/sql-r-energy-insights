@@ -1,6 +1,6 @@
 # GridScope Studio
 
-![version](https://img.shields.io/badge/version-1.0.0-c6f35a)
+![version](https://img.shields.io/badge/version-1.1.0-c6f35a)
 
 **Live site:** [https://sebby1770.github.io/sql-r-energy-insights/](https://sebby1770.github.io/sql-r-energy-insights/)
 
@@ -31,7 +31,7 @@ make demo-py demo-nem12
 The CLI always prints a summary. For the NEM12 sample on a demand tariff ($0.35/kW/day), with a $9,000 battery quote and Victorian emission factors:
 
 ```text
-GridScope 1.0.0
+GridScope 1.1.0
 Source      NEM12 · 30-min intervals · 6408091234
 Records     8760
 Days        365
@@ -108,9 +108,11 @@ Default rates are in AUD:
 ```text
 energy  = peak×peak + shoulder×shoulder + off-peak×off-peak
 export  = solar×export_credit
-ex GST  = energy + daily_supply×distinct_days − export
+ex GST  = energy + daily_supply×household_days + demand − export
 inc GST = ex GST × (1 + gst)
 ```
+
+Every household pays its own supply charge, so a file covering four households for a year carries 4 × 365 supply days. Before 1.1 it was charged once per calendar day, which undercounted multi-household bills.
 
 The studio's tariff editor rebills live. On the CLI:
 
@@ -120,7 +122,30 @@ python3 -m gridscope data/sample_energy_upload.csv \
   --tariff-export 0.07 --tariff-supply 1.10 --tariff-gst 0.10
 ```
 
-**TOU windows** (used for NEM12, and for hourly CSVs with `--tou`): weekends are off-peak. On weekdays, 14–19 is peak, 7–13 and 20–21 are shoulder, and the rest is off-peak.
+**TOU windows** are part of your tariff and apply to NEM12 data, and to hourly CSVs with `--tou`. By default, weekday peak runs 14:00–20:00 and shoulder 07:00–22:00 outside peak; everything else, including weekends, is off-peak. Set your own retailer's windows:
+
+```sh
+python3 -m gridscope my-nem12.csv --peak-window 15-21 --shoulder-window 7-23 --weekend shoulder
+```
+
+`--weekend` takes `offpeak`, `shoulder`, `peak`, or `weekday` (weekends follow the weekday windows). Interval readings are re-tiered by your windows. Plans in a `--plans-file` can carry their own `peak_start`/`peak_end`/`shoulder_start`/`shoulder_end`/`weekend_tier`, and each plan bills the same kWh by its own windows. Files with peak/shoulder/off-peak columns keep the split they came with. The studio's tariff editor has the same fields.
+
+### Tariff detective
+
+If your file has a bill column, GridScope works out the tariff behind it. Each billed household-day is one equation:
+
+```text
+bill / (1 + gst) = peak kWh × p + shoulder kWh × s + off-peak kWh × o + supply − export kWh × e
+```
+
+It is solved by least squares, with every rate kept at zero or above. When the tiers are proportional (a file split 44/34/22 from one total), they can't be told apart, so one blended rate is fitted instead. With no solar, the feed-in rate isn't estimable and is left out. The result reports R², the typical daily error and a confidence level, with plain warnings when there are fewer than 30 billed days, the rates come out in an implausible order, or the fit is loose. On the generated sample it recovers the rates the bills were made from: 0.41 / 0.29 / 0.19 per kWh, $1.05 a day and 0.07 feed-in, with R² 1.000.
+
+```sh
+python3 -m gridscope my-bills.csv                       # prints a "Fitted" line
+python3 -m gridscope my-bills.csv --use-fitted-tariff   # bill with those rates
+```
+
+In the studio, the detective card's **Use these rates** button copies the fit into the tariff editor.
 
 ### Demand charges
 
@@ -225,10 +250,11 @@ Each flag reports `method` (`mad` or `ratio`), `z_score`, `baseline_kwh` and per
 - CSV or NEM12 upload, drag-and-drop (one file to analyse, two to compare), daily and NEM12 sample loaders, and a source badge
 - A hero card showing what this usage could save, with peak-shift (0–30%), solar self-consumption (0–100%), **battery** (0–20 kWh, with payback) and **EV** (0–40,000 km, three charging habits) what-ifs
 - Plan cards with the winner outlined, plus the switch saving against your current tariff
-- Household filter, date order, TOU toggle, duplicate merge, a grid selector for emissions, and a live tariff editor with demand rate and window
+- Household filter, date order, TOU toggle, duplicate merge, a grid selector for emissions, and a live tariff editor with demand rate and window, TOU windows and weekend treatment
 - Emissions (grid, solar offset and net tonnes a year) and a demand-charge callout showing each month's peak
 - Weekday/weekend split, a coverage callout, and data-quality flags (duplicates, negatives, estimated and missing intervals)
-- Charts: monthly demand, cost, **daily trace with unusual days marked**, load mix, and a weekday × month/hour heatmap
+- Charts: **where the bill goes** (a waterfall of tiers, supply, demand, feed-in credit and GST), monthly demand, cost, **daily trace with unusual days marked**, load mix, and a weekday × month/hour heatmap
+- A **tariff detective** card when the file has a bill column, with one click to use the fitted rates
 - Ledger tables for months, groups and unusual days (with method and z), plus savings opportunities
 - Compare a second file: Δ kWh, Δ bill, shared days and a monthly delta
 - JSON and CSV export, copy summary, print bill, **copy scenario link**, offline use, and a dark/daylight theme (charts follow it)

@@ -593,6 +593,32 @@ button:disabled {
 
 .emissions-note { margin: -6px 0 16px; }
 
+.tariff-window-note { grid-column: 1 / -1; margin: 4px 0 0; font-size: 0.82rem; }
+
+.studio-tools .tariff-fit { grid-column: 1 / -1; }
+.tariff-fit h4 { margin: 0 0 6px; font-family: var(--display); }
+.tariff-fit-rates {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 6px 14px;
+  margin: 8px 0;
+  font-family: var(--mono);
+  font-size: 0.86rem;
+}
+.tariff-fit-rates dt { color: var(--muted); font-size: 0.74rem; text-transform: uppercase; letter-spacing: 0.06em; }
+.tariff-fit-rates dd { margin: 0 0 4px; color: var(--phosphor); }
+.tariff-fit-warnings { margin: 0 0 10px; padding-left: 18px; color: var(--copper); font-size: 0.86rem; }
+.tariff-fit-warnings:empty { display: none; }
+.tariff-editor select {
+  min-height: 38px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--panel);
+  color: var(--ink);
+  padding: 6px 8px;
+  font-family: var(--mono);
+}
+
 .plan-cards {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));

@@ -8,7 +8,7 @@
 </head>
 <body>
 <header>
-<p class="eyebrow">GridScope 1.0.0</p>
+<p class="eyebrow">GridScope 1.1.0</p>
 <h1>GridScope Studio</h1>
 <p class="lede">Personal energy analysis generated from your uploaded CSV. Use the studio to filter households, rebill a tariff, compare another file, and export the current table.</p>
 </header>
@@ -139,7 +139,25 @@ Merge duplicate household+day rows
 <label>Demand ($/kW/day) <input id="tariff-demand" type="number" inputmode="decimal" min="0" step="0.01" value="0.00"></label>
 <label>Demand from (h) <input id="tariff-demand-start" type="number" inputmode="numeric" min="0" max="23" step="1" value="15"></label>
 <label>Demand to (h) <input id="tariff-demand-end" type="number" inputmode="numeric" min="1" max="24" step="1" value="21"></label>
+<label>Peak from (h) <input id="tariff-peak-start" type="number" inputmode="numeric" min="0" max="24" step="1" value="14"></label>
+<label>Peak to (h) <input id="tariff-peak-end" type="number" inputmode="numeric" min="0" max="24" step="1" value="20"></label>
+<label>Shoulder from (h) <input id="tariff-shoulder-start" type="number" inputmode="numeric" min="0" max="24" step="1" value="7"></label>
+<label>Shoulder to (h) <input id="tariff-shoulder-end" type="number" inputmode="numeric" min="0" max="24" step="1" value="22"></label>
+<label>Weekends <select id="tariff-weekend">
+<option value="offpeak" selected>Off-peak</option>
+<option value="shoulder">Shoulder</option>
+<option value="peak">Peak</option>
+<option value="weekday">Same as weekdays</option>
+</select></label>
+<p class="chart-note tariff-window-note">Time-of-use windows re-tier interval (NEM12) and TOU readings; files with peak/shoulder/off-peak columns keep their own split.</p>
 </fieldset>
+<section class="tool-block tariff-fit" id="tariff-fit" hidden aria-live="polite">
+<h4>Tariff detective</h4>
+<p class="chart-note" id="tariff-fit-summary"></p>
+<dl class="tariff-fit-rates" id="tariff-fit-rates"></dl>
+<ul class="tariff-fit-warnings" id="tariff-fit-warnings"></ul>
+<button id="apply-fit" type="button">Use these rates</button>
+</section>
 </div>
 
 <p class="bay">Bay 04 · Instruments</p>
@@ -156,6 +174,9 @@ Merge duplicate household+day rows
 <ul class="insight-list" id="personal-insights"></ul>
 
 <p class="bay">Bay 05 · Traces</p>
+<h3>Where the bill goes</h3>
+<p class="chart-note" id="breakdown-note">Each component of the GST-inclusive tariff bill on this usage.</p>
+<div class="chart" id="bill-breakdown"></div>
 <div class="results-grid">
 <div>
 <h3>Monthly demand</h3>

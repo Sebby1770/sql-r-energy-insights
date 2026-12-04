@@ -1,6 +1,6 @@
 [project]
 name = "gridscope"
-version = "1.0.0"
+version = "1.1.0"
 description = "Household energy engine for GridScope Studio: CSV and NEM12 bills, plans, demand charges, battery and EV what-ifs, emissions"
 readme = "README.md"
 requires-python = ">=3.11"

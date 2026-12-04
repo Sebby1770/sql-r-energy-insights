@@ -65,6 +65,17 @@ CASES = [
         "state": "SA",
     },
     {"name": "daily-demand-ignored", "file": "data/sample_energy_upload.csv", "tariff": {"demand_rate": 0.5}, "state": "TAS"},
+    {
+        "name": "nem12-custom-windows",
+        "file": "data/sample_nem12.csv",
+        "tariff": {"peak_start": 15, "peak_end": 21, "shoulder_start": 7, "shoulder_end": 23,
+                   "weekend_tier": "shoulder", "peak": 0.52, "shoulder": 0.27, "offpeak": 0.16},
+        "plans": PLANS + [{"name": "Late Peak", "peak": 0.45, "shoulder": 0.25, "offpeak": 0.15,
+                           "daily_supply": 1.2, "peak_start": 17, "peak_end": 22, "weekend_tier": "weekday"}],
+    },
+    {"name": "hourly-tou-custom", "text": HOURLY_CSV, "tou": True,
+     "tariff": {"peak_start": 18, "peak_end": 22, "shoulder_start": 6, "shoulder_end": 18}},
+    {"name": "legacy-fit-low-confidence", "file": "tests/fixtures/legacy_sample.csv"},
 ]
 
 JS_DRIVER = r"""
@@ -85,6 +96,7 @@ for (const c of cases) {
   if (c.ev) options.ev = c.ev;
   if (c.state) options.state = c.state;
   const analysis = GS.getAnalysis(rows, c.tariff || null, c.household || "all", Boolean(c.tou), Boolean(c.dedupe), options);
+  analysis._rows = analysis.rows.map((row) => ({ peak: row.peak, shoulder: row.shoulder, offpeak: row.offpeak }));
   delete analysis.rows;
   out[c.name] = analysis;
 }
@@ -159,10 +171,28 @@ def project(analysis):
             analysis["emissions"],
             ["state", "factor", "days", "grid_kg", "offset_kg", "net_kg", "annual_grid_t", "annual_offset_t", "annual_net_t"],
         ),
+        "tariff_fit": (
+            {
+                **pick(analysis["tariff_fit"], ["ok", "method", "days", "export_fitted", "pinned_zero", "r2",
+                                                "rmse", "max_abs_error", "mean_bill", "confidence"]),
+                "tariff": analysis["tariff_fit"]["tariff"],
+                # Messages are prose; their count must agree.
+                "warning_count": len(analysis["tariff_fit"]["warnings"]),
+            }
+            if analysis["tariff_fit"].get("ok")
+            else pick(analysis["tariff_fit"], ["ok", "reason"])
+        ),
+        "rows_tiers": [
+            [round(sum(row[k] for row in analysis_rows(analysis)), 9) for k in ("peak", "shoulder", "offpeak")]
+        ],
         "source": analysis["source"],
         "tou_note": analysis.get("tou_note"),
         "households": analysis["households"],
     }
+
+
+def analysis_rows(analysis):
+    return analysis.get("rows") or analysis.get("_rows") or []
 
 
 def assert_same(py, js, path="analysis"):

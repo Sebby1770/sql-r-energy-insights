@@ -2,6 +2,22 @@
 
 All notable changes to GridScope Studio are documented in this file.
 
+## [1.1.0] - 2026-12-04
+
+The your-tariff release: GridScope fits the tariff behind your bills, bills interval data by your retailer's own time-of-use windows, and shows where every dollar goes.
+
+### Added
+- **Tariff detective.** `fit_tariff()` solves the household-day bill column for peak, shoulder, off-peak, supply and feed-in rates by non-negative least squares. It falls back to a blended rate when the tiers are proportional, and leaves feed-in out when nothing was exported. It reports R², RMSE, the largest error, a confidence level and plain-English warnings. On the generated sample it recovers the exact rates the bills were made from. `analysis.tariff_fit`; the CLI prints a "Fitted" line and `--use-fitted-tariff` bills with it; the studio card has **Use these rates**.
+- **Your TOU windows.** Tariffs and plans take `peak_start`/`peak_end`, `shoulder_start`/`shoulder_end` and `weekend_tier` (`offpeak`, `shoulder`, `peak`, `weekday`). The defaults reproduce the old fixed windows exactly. NEM12 and TOU-applied rows are re-tiered by the tariff (`retier()`), and each plan in the comparison bills by its own windows. The EV what-if tiers charging by them too. CLI `--peak-window`, `--shoulder-window`, `--weekend`; studio fields; scenario links carry them.
+- **Where the bill goes:** a waterfall of each tier's energy, supply, demand, feed-in credit and GST up to the total.
+- Golden parity grows to 13 cases: custom windows with weekend shoulder and a plan with its own windows, custom TOU on hourly data, and a low-confidence tariff fit. The fitted rates are compared number by number.
+
+### Changed
+- `apply_tou` marks rows `tier_source: "tou"` so later re-tiering knows their tiers came from the clock.
+
+### Fixed
+- **Daily supply is charged per household-day.** It was charged once per calendar day for the whole file, so multi-household files were under-billed. On the four-household sample that was $1,265 a year. The detective exposed it: billing with the fitted rates now reproduces the file's own bills to within 0.1%. Single-household results are unchanged.
+
 ## [1.0.0] - 2026-12-01
 
 The real-bills release. GridScope now prices demand tariffs, answers "what would an EV cost me, and when should I charge it?", reports emissions, shares scenarios, and works offline.
