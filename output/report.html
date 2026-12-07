@@ -8,7 +8,7 @@
 </head>
 <body>
 <header>
-<p class="eyebrow">GridScope 1.1.0</p>
+<p class="eyebrow">GridScope 1.2.0</p>
 <h1>GridScope Studio</h1>
 <p class="lede">Upload energy data, review clear charts, and spot cost and demand patterns without turning the page into a spreadsheet cave.</p>
 </header>
@@ -89,6 +89,12 @@
 <ul class="ev-modes" id="ev-modes" aria-live="polite"></ul>
 </div>
 </div>
+<div class="plan-loader" id="plan-loader">
+  <label class="file-picker file-picker-secondary" for="plans-file">Load plans (CDR or GridScope JSON)<input id="plans-file" type="file" accept=".json,application/json"></label>
+  <button id="load-sample-plans" type="button" data-href="../data/sample_cdr_plans.json">Try sample retailer plans</button>
+  <button id="reset-plans" type="button" hidden>Back to built-in plans</button>
+  <p class="chart-note" id="plans-note">Comparing three built-in plans. Load real offers from Energy Made Easy / Consumer Data Right plan files.</p>
+</div>
 <div class="plan-cards" id="plan-cards"></div>
 <p class="plan-switch-note" id="plan-switch-note" hidden></p>
 
@@ -123,6 +129,10 @@ Apply NSW-style TOU from hour
 <option value="NT">NT</option>
 </select>
 </div>
+<label class="tool-block tou-toggle" for="controlled-toggle">
+<input id="controlled-toggle" type="checkbox" checked>
+Treat NEM12 E2+ channels as controlled load
+</label>
 <label class="tool-block tou-toggle" for="dedupe-toggle">
 <input id="dedupe-toggle" type="checkbox">
 Merge duplicate household+day rows
@@ -148,7 +158,10 @@ Merge duplicate household+day rows
 <option value="shoulder">Shoulder</option>
 <option value="peak">Peak</option>
 <option value="weekday">Same as weekdays</option>
+<option value="no_peak">Shoulder hours, no peak</option>
 </select></label>
+<label>Controlled load ($/kWh) <input id="tariff-controlled" type="number" inputmode="decimal" min="0" step="0.01" placeholder="off-peak rate"></label>
+<label>CL supply ($/day) <input id="tariff-controlled-supply" type="number" inputmode="decimal" min="0" step="0.01" value="0.00"></label>
 <p class="chart-note tariff-window-note">Time-of-use windows re-tier interval (NEM12) and TOU readings; files with peak/shoulder/off-peak columns keep their own split.</p>
 </fieldset>
 <section class="tool-block tariff-fit" id="tariff-fit" hidden aria-live="polite">

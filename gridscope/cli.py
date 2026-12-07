@@ -98,9 +98,27 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--weekend",
-        choices=("offpeak", "shoulder", "peak", "weekday"),
+        choices=("offpeak", "shoulder", "peak", "weekday", "no_peak"),
         default=DEFAULT_TARIFF["weekend_tier"],
-        help="How weekends are tiered (default: offpeak; 'weekday' = same as weekdays)",
+        help="How weekends are tiered (default: offpeak; 'weekday' = same as weekdays; "
+        "'no_peak' = shoulder hours apply, no peak)",
+    )
+    parser.add_argument(
+        "--tariff-controlled",
+        type=float,
+        default=None,
+        help="Controlled-load rate in AUD/kWh (default: the off-peak rate)",
+    )
+    parser.add_argument(
+        "--tariff-controlled-supply",
+        type=float,
+        default=DEFAULT_TARIFF["controlled_supply"],
+        help="Controlled-load daily supply in AUD/day (default: 0)",
+    )
+    parser.add_argument(
+        "--no-controlled-load",
+        action="store_true",
+        help="Bill NEM12 E2+ channels as general usage instead of controlled load",
     )
     parser.add_argument(
         "--use-fitted-tariff",
@@ -175,6 +193,12 @@ def _print_summary(analysis: dict, comparison: dict | None, source: dict | None 
     if source and source.get("format") == "nem12":
         nmis = ", ".join(source.get("nmis") or []) or "unknown NMI"
         print(f"Source      NEM12 · {source.get('interval_minutes')}-min intervals · {nmis}")
+        if source.get("controlled_channels"):
+            channels = ", ".join(label.split(":", 1)[1] for label in source["controlled_channels"])
+            print(
+                f"Controlled  {float(totals.get('controlled') or 0):.1f} kWh on {channels} "
+                f"(${float(totals.get('controlled_charge') or 0):.2f} ex GST)"
+            )
     print(f"Records     {totals['records']}")
     print(f"Days        {totals['days']}")
     print(f"Households  {totals['households']}")
@@ -273,12 +297,15 @@ def _print_plans(plans: dict) -> None:
     if not rows:
         return
     print("Plans")
+    width = max(13, max(len(str(item["name"])) for item in rows))
     for item in rows:
         mark = "*" if item.get("winner") else " "
         print(
-            f"{mark} {item['name']:<13} ${item['bill']:.2f}  "
+            f"{mark} {item['name']:<{width}} ${item['bill']:.2f}  "
             f"Δ ${item['delta_vs_cheapest']:.2f}"
         )
+        for note in item.get("notes") or []:
+            print(f"    · {note}")
     cheapest = (plans or {}).get("cheapest")
     if cheapest:
         print(f"Cheapest     {cheapest}")
@@ -307,6 +334,8 @@ def main(argv: list[str] | None = None) -> int:
         "shoulder_start": shoulder_start,
         "shoulder_end": shoulder_end,
         "weekend_tier": args.weekend,
+        "controlled_load": args.tariff_controlled,
+        "controlled_supply": args.tariff_controlled_supply,
         "peak": args.tariff_peak,
         "shoulder": args.tariff_shoulder,
         "offpeak": args.tariff_offpeak,
@@ -318,7 +347,11 @@ def main(argv: list[str] | None = None) -> int:
     try:
         input_path = Path(args.input)
         source_text = read_text_file(input_path)
-        rows, source = parse_energy_text_details(source_text, date_order=args.date_order)
+        rows, source = parse_energy_text_details(
+            source_text,
+            date_order=args.date_order,
+            controlled="none" if args.no_controlled_load else "auto",
+        )
         plans = load_plans_file(args.plans_file) if args.plans_file else None
         if args.use_fitted_tariff:
             from gridscope.analysis import fit_tariff

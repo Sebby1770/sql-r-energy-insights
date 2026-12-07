@@ -1,0 +1,471 @@
+{
+  "data": {
+    "plans": [
+      {
+        "fuelType": "ELECTRICITY",
+        "type": "MARKET",
+        "customerType": "RESIDENTIAL",
+        "planId": "EXAMPLE-FLAT-CL@EME",
+        "displayName": "Flat Saver + Hot Water",
+        "brand": "example-energy",
+        "brandName": "Example Energy",
+        "electricityContract": {
+          "pricingModel": "SINGLE_RATE_CONT_LOAD",
+          "timeZone": "LOCAL",
+          "isFixed": false,
+          "tariffPeriod": [
+            {
+              "displayName": "All year",
+              "startDate": "01-01",
+              "endDate": "12-31",
+              "dailySupplyChargeType": "SINGLE",
+              "dailySupplyCharge": "1.0500",
+              "rateBlockUType": "singleRate",
+              "singleRate": {
+                "displayName": "Usage",
+                "rates": [
+                  {
+                    "unitPrice": "0.2950",
+                    "measureUnit": "KWH"
+                  }
+                ]
+              }
+            }
+          ],
+          "solarFeedInTariff": [
+            {
+              "displayName": "Feed-in",
+              "scheme": "CURRENT",
+              "payerType": "RETAILER",
+              "tariffUType": "singleTariff",
+              "singleTariff": {
+                "rates": [
+                  {
+                    "unitPrice": "0.0500",
+                    "measureUnit": "KWH"
+                  }
+                ]
+              }
+            }
+          ],
+          "controlledLoad": [
+            {
+              "displayName": "Controlled load 1",
+              "rateBlockUType": "singleRate",
+              "singleRate": {
+                "displayName": "CL1",
+                "dailySupplyCharge": "0.0350",
+                "rates": [
+                  {
+                    "unitPrice": "0.1650",
+                    "measureUnit": "KWH"
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      },
+      {
+        "fuelType": "ELECTRICITY",
+        "type": "MARKET",
+        "customerType": "RESIDENTIAL",
+        "planId": "EXAMPLE-TOU@EME",
+        "displayName": "Peak Shift Time of Use",
+        "brand": "example-energy",
+        "brandName": "Example Energy",
+        "electricityContract": {
+          "pricingModel": "TIME_OF_USE",
+          "timeZone": "LOCAL",
+          "isFixed": false,
+          "tariffPeriod": [
+            {
+              "displayName": "All year",
+              "startDate": "01-01",
+              "endDate": "12-31",
+              "dailySupplyChargeType": "SINGLE",
+              "dailySupplyCharge": "1.1000",
+              "rateBlockUType": "timeOfUseRates",
+              "timeOfUseRates": [
+                {
+                  "displayName": "Peak",
+                  "type": "PEAK",
+                  "rates": [
+                    {
+                      "unitPrice": "0.4200",
+                      "measureUnit": "KWH"
+                    }
+                  ],
+                  "timeOfUse": [
+                    {
+                      "days": [
+                        "MON",
+                        "TUE",
+                        "WED",
+                        "THU",
+                        "FRI"
+                      ],
+                      "startTime": "15:00",
+                      "endTime": "21:00"
+                    }
+                  ]
+                },
+                {
+                  "displayName": "Shoulder",
+                  "type": "SHOULDER",
+                  "rates": [
+                    {
+                      "unitPrice": "0.2600",
+                      "measureUnit": "KWH"
+                    }
+                  ],
+                  "timeOfUse": [
+                    {
+                      "days": [
+                        "MON",
+                        "TUE",
+                        "WED",
+                        "THU",
+                        "FRI"
+                      ],
+                      "startTime": "07:00",
+                      "endTime": "15:00"
+                    },
+                    {
+                      "days": [
+                        "MON",
+                        "TUE",
+                        "WED",
+                        "THU",
+                        "FRI"
+                      ],
+                      "startTime": "21:00",
+                      "endTime": "22:00"
+                    },
+                    {
+                      "days": [
+                        "SAT",
+                        "SUN"
+                      ],
+                      "startTime": "07:00",
+                      "endTime": "22:00"
+                    }
+                  ]
+                },
+                {
+                  "displayName": "Off peak",
+                  "type": "OFF_PEAK",
+                  "rates": [
+                    {
+                      "unitPrice": "0.1700",
+                      "measureUnit": "KWH"
+                    }
+                  ],
+                  "timeOfUse": [
+                    {
+                      "days": [
+                        "MON",
+                        "TUE",
+                        "WED",
+                        "THU",
+                        "FRI",
+                        "SAT",
+                        "SUN"
+                      ],
+                      "startTime": "22:00",
+                      "endTime": "07:00"
+                    }
+                  ]
+                }
+              ]
+            }
+          ],
+          "solarFeedInTariff": [
+            {
+              "displayName": "Time-varying feed-in",
+              "scheme": "CURRENT",
+              "payerType": "RETAILER",
+              "tariffUType": "timeVaryingTariffs",
+              "timeVaryingTariffs": [
+                {
+                  "type": "OFF_PEAK",
+                  "displayName": "Daytime",
+                  "rates": [
+                    {
+                      "unitPrice": "0.0400",
+                      "measureUnit": "KWH"
+                    }
+                  ],
+                  "timeVariations": [
+                    {
+                      "days": [
+                        "MON",
+                        "TUE",
+                        "WED",
+                        "THU",
+                        "FRI",
+                        "SAT",
+                        "SUN"
+                      ],
+                      "startTime": "10:00",
+                      "endTime": "15:00"
+                    }
+                  ]
+                },
+                {
+                  "type": "PEAK",
+                  "displayName": "Evening",
+                  "rates": [
+                    {
+                      "unitPrice": "0.0900",
+                      "measureUnit": "KWH"
+                    }
+                  ],
+                  "timeVariations": [
+                    {
+                      "days": [
+                        "MON",
+                        "TUE",
+                        "WED",
+                        "THU",
+                        "FRI",
+                        "SAT",
+                        "SUN"
+                      ],
+                      "startTime": "15:00",
+                      "endTime": "21:00"
+                    }
+                  ]
+                }
+              ]
+            }
+          ],
+          "discounts": [
+            {
+              "displayName": "Pay on time",
+              "type": "CONDITIONAL",
+              "category": "PAY_ON_TIME",
+              "methodUType": "percentOfBill",
+              "percentOfBill": {
+                "rate": "0.03"
+              }
+            }
+          ]
+        }
+      },
+      {
+        "fuelType": "ELECTRICITY",
+        "type": "MARKET",
+        "customerType": "RESIDENTIAL",
+        "planId": "SAMPLE-DEMAND@EME",
+        "displayName": "Demand Saver",
+        "brand": "sample-power",
+        "brandName": "Sample Power Co",
+        "electricityContract": {
+          "pricingModel": "TIME_OF_USE",
+          "timeZone": "LOCAL",
+          "isFixed": true,
+          "tariffPeriod": [
+            {
+              "displayName": "All year",
+              "startDate": "01-01",
+              "endDate": "12-31",
+              "dailySupplyChargeType": "SINGLE",
+              "dailySupplyCharge": "0.9500",
+              "rateBlockUType": "timeOfUseRates",
+              "timeOfUseRates": [
+                {
+                  "displayName": "Peak",
+                  "type": "PEAK",
+                  "rates": [
+                    {
+                      "unitPrice": "0.3300",
+                      "measureUnit": "KWH"
+                    }
+                  ],
+                  "timeOfUse": [
+                    {
+                      "days": [
+                        "MON",
+                        "TUE",
+                        "WED",
+                        "THU",
+                        "FRI"
+                      ],
+                      "startTime": "16:00",
+                      "endTime": "21:00"
+                    }
+                  ]
+                },
+                {
+                  "displayName": "Off peak",
+                  "type": "OFF_PEAK",
+                  "rates": [
+                    {
+                      "unitPrice": "0.2100",
+                      "measureUnit": "KWH"
+                    }
+                  ],
+                  "timeOfUse": [
+                    {
+                      "days": [
+                        "MON",
+                        "TUE",
+                        "WED",
+                        "THU",
+                        "FRI"
+                      ],
+                      "startTime": "21:00",
+                      "endTime": "16:00"
+                    },
+                    {
+                      "days": [
+                        "SAT",
+                        "SUN"
+                      ],
+                      "startTime": "00:00",
+                      "endTime": "23:59"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "displayName": "All year (demand)",
+              "startDate": "01-01",
+              "endDate": "12-31",
+              "rateBlockUType": "demandCharges",
+              "demandCharges": [
+                {
+                  "displayName": "Peak demand",
+                  "amount": "0.2900",
+                  "measureUnit": "KW",
+                  "startTime": "16:00",
+                  "endTime": "21:00",
+                  "days": [
+                    "MON",
+                    "TUE",
+                    "WED",
+                    "THU",
+                    "FRI"
+                  ],
+                  "measurementPeriod": "MONTH",
+                  "chargePeriod": "DAY"
+                }
+              ]
+            }
+          ],
+          "solarFeedInTariff": [
+            {
+              "displayName": "Feed-in",
+              "scheme": "CURRENT",
+              "payerType": "RETAILER",
+              "tariffUType": "singleTariff",
+              "singleTariff": {
+                "rates": [
+                  {
+                    "unitPrice": "0.0600",
+                    "measureUnit": "KWH"
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      },
+      {
+        "fuelType": "ELECTRICITY",
+        "type": "MARKET",
+        "customerType": "RESIDENTIAL",
+        "planId": "SAMPLE-SEASONAL@EME",
+        "displayName": "Seasonal Solar Plus",
+        "brand": "sample-power",
+        "brandName": "Sample Power Co",
+        "electricityContract": {
+          "pricingModel": "SINGLE_RATE",
+          "timeZone": "LOCAL",
+          "isFixed": false,
+          "tariffPeriod": [
+            {
+              "displayName": "Summer",
+              "startDate": "12-01",
+              "endDate": "03-31",
+              "dailySupplyChargeType": "SINGLE",
+              "dailySupplyCharge": "1.0000",
+              "rateBlockUType": "singleRate",
+              "singleRate": {
+                "displayName": "Usage",
+                "rates": [
+                  {
+                    "unitPrice": "0.2700",
+                    "measureUnit": "KWH",
+                    "volume": 10
+                  },
+                  {
+                    "unitPrice": "0.3100",
+                    "measureUnit": "KWH"
+                  }
+                ]
+              }
+            },
+            {
+              "displayName": "Rest of year",
+              "startDate": "04-01",
+              "endDate": "11-30",
+              "dailySupplyChargeType": "SINGLE",
+              "dailySupplyCharge": "1.0000",
+              "rateBlockUType": "singleRate",
+              "singleRate": {
+                "displayName": "Usage",
+                "rates": [
+                  {
+                    "unitPrice": "0.2900",
+                    "measureUnit": "KWH",
+                    "volume": 10
+                  },
+                  {
+                    "unitPrice": "0.3300",
+                    "measureUnit": "KWH"
+                  }
+                ]
+              }
+            }
+          ],
+          "solarFeedInTariff": [
+            {
+              "displayName": "Premium (closed)",
+              "scheme": "PREMIUM",
+              "payerType": "GOVERNMENT",
+              "tariffUType": "singleTariff",
+              "singleTariff": {
+                "rates": [
+                  {
+                    "unitPrice": "0.4400",
+                    "measureUnit": "KWH"
+                  }
+                ]
+              }
+            },
+            {
+              "displayName": "Retailer feed-in",
+              "scheme": "CURRENT",
+              "payerType": "RETAILER",
+              "tariffUType": "singleTariff",
+              "singleTariff": {
+                "rates": [
+                  {
+                    "unitPrice": "0.1000",
+                    "measureUnit": "KWH"
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      }
+    ]
+  },
+  "meta": {
+    "note": "Fictional retailers for GridScope's sample; CDR EnergyPlanDetail format, prices exclusive of GST."
+  }
+}

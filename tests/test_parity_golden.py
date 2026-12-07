@@ -30,6 +30,27 @@ HOURLY_CSV = """date,time,household_id,total_kwh,solar_export_kwh
 2025-01-11,20:00,H-2,1.9,0
 """
 
+def _nem12_controlled():
+    def line(values):
+        return ",".join(f"{v:.3f}" for v in values)
+
+    days = []
+    for offset in range(14):
+        day = f"202501{6 + offset:02d}"
+        e1 = [0.3 + 0.02 * ((i + offset) % 7) for i in range(48)]
+        e2 = [1.1 if i >= 44 or i < 8 else 0.0 for i in range(48)]
+        b1 = [0.4 if 18 <= i < 32 else 0.0 for i in range(48)]
+        days.append((day, e1, e2, b1))
+    out = ["100,NEM12,202501010000,A,B"]
+    for suffix, pick in (("E1", 1), ("E2", 2), ("B1", 3)):
+        out.append(f"200,6123456789,E1E2B1,1,{suffix},N1,M1,KWH,30,")
+        out.extend(f"300,{d[0]},{line(d[pick])},A,,,," for d in days)
+    out.append("900")
+    return "\n".join(out) + "\n"
+
+
+NEM12_CONTROLLED = _nem12_controlled()
+
 PLANS = [
     {"name": "Night Owl", "peak": 0.52, "shoulder": 0.30, "offpeak": 0.12, "export_credit": 0.05, "daily_supply": 1.05},
     {"name": "Sunny Days", "peak": 0.42, "shoulder": 0.22, "offpeak": 0.22, "export_credit": 0.10, "daily_supply": 1.25},
@@ -76,6 +97,11 @@ CASES = [
     {"name": "hourly-tou-custom", "text": HOURLY_CSV, "tou": True,
      "tariff": {"peak_start": 18, "peak_end": 22, "shoulder_start": 6, "shoulder_end": 18}},
     {"name": "legacy-fit-low-confidence", "file": "tests/fixtures/legacy_sample.csv"},
+    {"name": "nem12-cdr-plans", "file": "data/sample_nem12.csv", "cdr_file": "data/sample_cdr_plans.json",
+     "tariff": {"weekend_tier": "no_peak"}},
+    {"name": "controlled-load-cdr", "text": NEM12_CONTROLLED, "cdr_file": "data/sample_cdr_plans.json",
+     "tariff": {"controlled_load": 0.16, "controlled_supply": 0.04, "blocks": [[8, 0.25], [None, 0.33]]}},
+    {"name": "daily-cdr-plans", "file": "data/sample_energy_upload.csv", "cdr_file": "data/sample_cdr_plans.json"},
 ]
 
 JS_DRIVER = r"""
@@ -92,6 +118,7 @@ for (const c of cases) {
   const rows = GS.parseEnergyText(text, { dateOrder: c.date_order || "dmy" });
   const options = {};
   if (c.plans) options.plans = c.plans;
+  if (c.cdr_file) options.plans = GS.parsePlansPayload(JSON.parse(fs.readFileSync(c.cdr_file, "utf8")));
   if (c.battery) options.battery = c.battery;
   if (c.ev) options.ev = c.ev;
   if (c.state) options.state = c.state;
@@ -113,6 +140,7 @@ def project(analysis):
         "records", "days", "households", "grid", "solar", "consumed", "peak", "shoulder",
         "offpeak", "peak_share", "solar_share", "bill", "tariff_bill", "cost_per_kwh",
         "tariff_bill_ex_gst", "supply_charge", "demand_charge", "gst_amount", "first_day", "last_day",
+        "controlled", "controlled_charge",
     ]
     plans = analysis["plans"]
     return {
@@ -138,7 +166,15 @@ def project(analysis):
             "cheapest": plans["cheapest"],
             "current_bill": plans.get("current_bill"),
             "switch_saving": plans.get("switch_saving"),
-            "plans": [pick(item, ["name", "bill", "delta_vs_cheapest", "winner"]) for item in plans["plans"]],
+            "plans": [
+                {
+                    **pick(item, ["name", "bill", "delta_vs_cheapest", "winner", "plan_id", "source"]),
+                    "tariff": item["tariff"],
+                    # Notes are prose (number formatting differs); their count must agree.
+                    "note_count": len(item.get("notes") or []),
+                }
+                for item in plans["plans"]
+            ],
         },
         "heatmap": {
             "axis": analysis["heatmap"]["axis"],
@@ -249,6 +285,11 @@ def test_python_and_browser_engines_agree(case, js_results):
     if text is None:
         text = (ROOT / case["file"]).read_text(encoding="utf-8")
     rows = parse_energy_text(text, date_order=case.get("date_order", "dmy"))
+    plans = case.get("plans")
+    if case.get("cdr_file"):
+        from gridscope.analysis import parse_plans_payload
+
+        plans = parse_plans_payload(json.loads((ROOT / case["cdr_file"]).read_text(encoding="utf-8")))
     py = get_analysis(
         rows,
         tariff=case.get("tariff"),
@@ -256,7 +297,7 @@ def test_python_and_browser_engines_agree(case, js_results):
         tou=bool(case.get("tou")),
         date_order=case.get("date_order", "dmy"),
         dedupe=bool(case.get("dedupe")),
-        plans=case.get("plans"),
+        plans=plans,
         battery=case.get("battery"),
         ev=case.get("ev"),
         state=case.get("state", "NSW"),

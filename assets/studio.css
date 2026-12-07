@@ -595,6 +595,19 @@ button:disabled {
 
 .tariff-window-note { grid-column: 1 / -1; margin: 4px 0 0; font-size: 0.82rem; }
 
+.plan-loader {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin: 0 0 12px;
+}
+.plan-loader .chart-note { flex-basis: 100%; margin: 0; }
+.plan-notes { margin-top: 10px; font-size: 0.8rem; color: var(--muted); }
+.plan-notes summary { cursor: pointer; color: var(--copper); }
+.plan-notes ul { margin: 6px 0 0; padding-left: 16px; }
+.plan-notes li { margin: 2px 0; overflow-wrap: anywhere; }
+
 .studio-tools .tariff-fit { grid-column: 1 / -1; }
 .tariff-fit h4 { margin: 0 0 6px; font-family: var(--display); }
 .tariff-fit-rates {

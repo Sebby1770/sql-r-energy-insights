@@ -2,6 +2,30 @@
 
 All notable changes to GridScope Studio are documented in this file.
 
+## [1.2.0] - 2026-12-07
+
+The real-plans release: compare actual retailer offers, published in the Consumer Data Right format, on your own data, and bill controlled-load hot water correctly.
+
+### Added
+- **CDR plan import** (`gridscope/cdr.py`; browser `cdrToPlan` / `parsePlansPayload`). It reads Consumer Data Right `EnergyPlanDetail` files: a single detail, a `{"data": …}` response, or lists of either.
+  - TOU windows are fitted to the plan's weekly tier map, and any mismatched hours are reported. Shoulder rates are hour-weighted.
+  - Stepped single rates are billed in daily blocks.
+  - Feed-in uses the retailer scheme's midday rate.
+  - Supply, demand (per day, or per month converted) and controlled-load rates are read.
+  - Anything approximated becomes a note on the plan.
+  - CLI `--plans-file` accepts CDR files and `--plans` prints the notes. The studio has **Load plans** and **Try sample retailer plans**, with notes on each card. Sample: `data/sample_cdr_plans.json`, four plans from fictional retailers.
+- **Controlled load.**
+  - NEM12 `E2`+ channels alongside `E1` become `controlled` kWh, kept out of grid, tiers and demand.
+  - Controlled load is billed at `controlled_load` $/kWh (the off-peak rate if unset) plus `controlled_supply` $/day.
+  - It counts in emissions. CSVs can carry a `controlled_load_kwh` column.
+  - CLI `--tariff-controlled`, `--tariff-controlled-supply`, `--no-controlled-load`; studio fields and a toggle.
+- **Stepped (block) tariffs:** `blocks: [[kWh per day, $/kWh], …, [null, $/kWh]]`, billed per household-day.
+- **`no_peak` weekends:** weekends follow the shoulder hours, with no peak.
+- Golden parity grows to 16 cases. The CDR conversion itself runs in both engines, on the NEM12 and daily samples and a controlled-load NEM12 file.
+
+### Fixed
+- `optional_number(0)` / `optionalNumber(0)` returned "missing", because `value or ""` treated a real zero as empty. A $0 controlled-load or block rate would have been ignored.
+
 ## [1.1.0] - 2026-12-04
 
 The your-tariff release: GridScope fits the tariff behind your bills, bills interval data by your retailer's own time-of-use windows, and shows where every dollar goes.

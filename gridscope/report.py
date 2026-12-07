@@ -31,6 +31,7 @@ def os_relpath(target: Path, start: Path) -> str:
 
 STUDIO_OPEN_TAG = '<section class="studio-panel" id="upload-studio">'
 NEM12_SAMPLE = "sample_nem12.csv"
+PLANS_SAMPLE = "sample_cdr_plans.json"
 _TOKEN = re.compile(r"\{\{[A-Z0-9_]+\}\}")
 
 
@@ -40,6 +41,7 @@ def load_studio_panel(
     *,
     nem12_href: str | None = None,
     autoload: str | None = None,
+    plans_href: str | None = None,
 ) -> str:
     """Return assets/studio-panel.html with every ``{{TOKEN}}`` filled.
 
@@ -50,9 +52,11 @@ def load_studio_panel(
     sample on open (the GitHub Pages site does this; written reports do not).
     """
     rates = coerce_tariff(DEFAULT_TARIFF if tariff is None else tariff)
+    folder = posixpath.dirname(template_href)
     if nem12_href is None:
-        folder = posixpath.dirname(template_href)
         nem12_href = posixpath.join(folder, NEM12_SAMPLE) if folder else NEM12_SAMPLE
+    if plans_href is None:
+        plans_href = posixpath.join(folder, PLANS_SAMPLE) if folder else PLANS_SAMPLE
     path = project_root() / "assets" / STUDIO_PANEL
     text = path.read_text(encoding="utf-8")
     replacements = {
@@ -71,6 +75,8 @@ def load_studio_panel(
         "{{PEAK_END}}": f"{int(rates['peak_end'])}",
         "{{SHOULDER_START}}": f"{int(rates['shoulder_start'])}",
         "{{SHOULDER_END}}": f"{int(rates['shoulder_end'])}",
+        "{{TARIFF_CONTROLLED_SUPPLY}}": f"{float(rates['controlled_supply']):.2f}",
+        "{{PLANS_HREF}}": html.escape(plans_href, quote=True),
     }
     for token, value in replacements.items():
         text = text.replace(token, value)
@@ -334,15 +340,14 @@ def write_html_report(
     # the live studio above would disagree on the same page.
     plan_defs = []
     for item in plan_rows:
-        rates = item.get("tariff") or {}
+        rates = {key: value for key, value in (item.get("tariff") or {}).items() if key != "gst"}
         plan_defs.append(
             {
                 "name": item.get("name"),
-                **{
-                    key: rates[key]
-                    for key in ("peak", "shoulder", "offpeak", "export_credit", "daily_supply")
-                    if key in rates
-                },
+                **rates,
+                "notes": list(item.get("notes") or []),
+                "source": item.get("source"),
+                "plan_id": item.get("plan_id"),
             }
         )
     bootstrap = {
