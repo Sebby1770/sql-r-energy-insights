@@ -16,6 +16,7 @@ const FILES = [
   "analysis.js",
   "sample_energy_upload.csv",
   "sample_nem12.csv",
+  "sample_cdr_plans.json",
   "manifest.webmanifest",
   "icon.svg"
 ];

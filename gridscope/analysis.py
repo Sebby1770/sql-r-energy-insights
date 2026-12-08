@@ -53,7 +53,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any, Iterable, Mapping
 
-VERSION = "1.1.0"
+VERSION = "1.2.0"
 
 DEFAULT_TARIFF: dict[str, Any] = {
     "peak": 0.40,
@@ -75,12 +75,17 @@ DEFAULT_TARIFF: dict[str, Any] = {
     "shoulder_start": 7.0,
     "shoulder_end": 22.0,
     "weekend_tier": "offpeak",
+    # Controlled load (a separately metered circuit, usually off-peak hot
+    # water): its own $/kWh and $/day. With no controlled-load rate the kWh is
+    # billed at the off-peak rate.
+    "controlled_supply": 0.0,
 }
 
 # Rate keys are clamped at >= 0; window keys are hours of the day.
 DEMAND_WINDOW_KEYS = ("demand_start", "demand_end")
 TOU_WINDOW_KEYS = ("peak_start", "peak_end", "shoulder_start", "shoulder_end")
-WEEKEND_TIERS = ("offpeak", "shoulder", "peak", "weekday")
+# "no_peak": weekends follow the shoulder (and peak) hours as shoulder, else off-peak.
+WEEKEND_TIERS = ("offpeak", "shoulder", "peak", "weekday", "no_peak")
 # Rows whose tiers came from the time of each kWh, so a tariff's own windows
 # can re-tier them.
 TIME_TIERED = ("interval", "tou")
@@ -187,6 +192,7 @@ GRID_CANDIDATES = (
     "consumption_kwh",
 )
 TOTAL_CANDIDATES = ("total_kwh", "consumed_kwh", "energy_kwh", "kwh")
+CONTROLLED_CANDIDATES = ("controlled_load_kwh", "controlled_kwh", "cl_kwh", "controlled_load")
 BILL_CANDIDATES = ("estimated_bill", "bill", "cost", "amount", "charge")
 HOUR_CANDIDATES = ("hour", "interval_hour", "tod_hour", "hour_of_day")
 TIME_CANDIDATES = ("time", "interval_time", "start_time", "read_time", "interval_start")
@@ -222,7 +228,8 @@ def to_number(value: Any) -> float:
 
 
 def optional_number(value: Any) -> float | None:
-    cleaned = re.sub(r"[$,\s]", "", str(value or ""))
+    # `value or ""` would turn a real 0 into "missing"; only None/"" are missing.
+    cleaned = re.sub(r"[$,\s]", "", "" if value is None else str(value))
     if cleaned == "":
         return None
     try:
@@ -341,6 +348,7 @@ def coerce_tariff(tariff: Mapping[str, Any] | None = None) -> dict[str, float]:
         "peak_end": ("peak_end", "peakEnd"),
         "shoulder_start": ("shoulder_start", "shoulderStart"),
         "shoulder_end": ("shoulder_end", "shoulderEnd"),
+        "controlled_supply": ("controlled_supply", "controlledSupply"),
     }
     for key, names in aliases.items():
         raw = None
@@ -369,7 +377,53 @@ def coerce_tariff(tariff: Mapping[str, Any] | None = None) -> dict[str, float]:
             weekend = str(source[name]).strip().lower()
             break
     result["weekend_tier"] = weekend if weekend in WEEKEND_TIERS else DEFAULT_TARIFF["weekend_tier"]
+    controlled = None
+    for name in ("controlled_load", "controlledLoad"):
+        if name in source and source[name] not in (None, ""):
+            parsed = optional_number(source[name])
+            if parsed is not None:
+                controlled = max(0.0, parsed)
+            break
+    result["controlled_load"] = controlled
+    result["blocks"] = _coerce_blocks(source.get("blocks"))
     return result
+
+
+def _coerce_blocks(raw: Any) -> list[list[float | None]] | None:
+    """Stepped single-rate blocks: [[kWh per household-day, $/kWh], ..., [None, $/kWh]]."""
+    if not isinstance(raw, (list, tuple)) or not raw:
+        return None
+    blocks: list[list[float | None]] = []
+    for item in raw:
+        if not isinstance(item, (list, tuple)) or len(item) != 2:
+            return None
+        volume = None if item[0] is None else optional_number(item[0])
+        rate = optional_number(item[1])
+        if rate is None or (item[0] is not None and (volume is None or volume <= 0)):
+            return None
+        blocks.append([volume, max(0.0, rate)])
+    blocks[-1][0] = None  # the last block is open-ended
+    return blocks
+
+
+def _block_energy(rows: list[Mapping[str, Any]], blocks: list[list[float | None]]) -> float:
+    """Energy cost with stepped blocks applied to each household-day's consumption."""
+    per_day: dict[tuple[str, Any], float] = {}
+    for row in rows:
+        key = (str(row.get("household") or "Unknown"), row.get("day"))
+        per_day[key] = per_day.get(key, 0.0) + (
+            float(row.get("peak") or 0) + float(row.get("shoulder") or 0) + float(row.get("offpeak") or 0)
+        )
+    total = 0.0
+    for key in sorted(per_day, key=lambda k: (k[0], str(k[1]))):
+        remaining = per_day[key]
+        for volume, rate in blocks:
+            if remaining <= 0:
+                break
+            take = remaining if volume is None else min(remaining, float(volume))
+            total += take * float(rate)
+            remaining -= take
+    return total
 
 
 def tou_windows(rates: Mapping[str, Any] | None) -> tuple[Any, ...]:
@@ -412,6 +466,7 @@ def parse_energy_csv(text: str, date_order: str = "dmy") -> list[dict[str, Any]]
         "grid": pick_column(headers, GRID_CANDIDATES),
         "total": pick_column(headers, TOTAL_CANDIDATES),
         "bill": pick_column(headers, BILL_CANDIDATES),
+        "controlled": pick_column(headers, CONTROLLED_CANDIDATES),
         "hour": pick_column(headers, HOUR_CANDIDATES),
         "time": pick_column(headers, TIME_CANDIDATES),
     }
@@ -471,6 +526,7 @@ def parse_energy_csv(text: str, date_order: str = "dmy") -> list[dict[str, Any]]
             grid = max(0.0, consumed - solar)
 
         bill = optional_number(raw[col["bill"]]) if col["bill"] != -1 else None
+        controlled_kwh = to_number(raw[col["controlled"]]) if col["controlled"] != -1 else None
         household = (
             str(raw[col["household"]]).strip()
             if col["household"] != -1 and str(raw[col["household"]]).strip()
@@ -498,6 +554,7 @@ def parse_energy_csv(text: str, date_order: str = "dmy") -> list[dict[str, Any]]
                 "bill": bill,
                 "consumed": consumed,
                 "tier_source": "csv" if has_tiered else "split",
+                **({"controlled": controlled_kwh} if controlled_kwh is not None else {}),
             }
         )
 
@@ -514,13 +571,13 @@ def detect_format(text: str) -> str:
 
 
 def parse_energy_text_details(
-    text: str, date_order: str = "dmy"
+    text: str, date_order: str = "dmy", controlled: str = "auto"
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Parse either a NEM12 interval file or a column CSV, plus a source summary."""
     if detect_format(text) == "nem12":
         from gridscope.nem12 import parse_nem12_details
 
-        return parse_nem12_details(text)
+        return parse_nem12_details(text, controlled)
     rows = parse_energy_csv(text, date_order=date_order)
     return rows, {
         "format": "csv",
@@ -529,11 +586,14 @@ def parse_energy_text_details(
         "interval_minutes": None,
         "skipped_channels": [],
         "interval_days": 0,
+        "controlled_channels": [],
     }
 
 
-def parse_energy_text(text: str, date_order: str = "dmy") -> list[dict[str, Any]]:
-    rows, _ = parse_energy_text_details(text, date_order=date_order)
+def parse_energy_text(
+    text: str, date_order: str = "dmy", controlled: str = "auto"
+) -> list[dict[str, Any]]:
+    rows, _ = parse_energy_text_details(text, date_order=date_order, controlled=controlled)
     return rows
 
 
@@ -547,9 +607,11 @@ def read_text_file(path: str | Path) -> str:
         return file_path.read_text(encoding="latin-1")
 
 
-def load_csv(path: str | Path, date_order: str = "dmy") -> list[dict[str, Any]]:
+def load_csv(
+    path: str | Path, date_order: str = "dmy", controlled: str = "auto"
+) -> list[dict[str, Any]]:
     """Load a column CSV or a NEM12 interval file (detected from its first line)."""
-    return parse_energy_text(read_text_file(path), date_order=date_order)
+    return parse_energy_text(read_text_file(path), date_order=date_order, controlled=controlled)
 
 
 def households_of(rows: Iterable[Mapping[str, Any]]) -> list[str]:
@@ -581,6 +643,9 @@ def tou_bucket(weekday: str, hour: int, rates: Mapping[str, Any] | None = None) 
     windows apply (weekday 14-20 peak, 7-22 shoulder, weekends off-peak).
     """
     peak_start, peak_end, shoulder_start, shoulder_end, weekend = tou_windows(rates)
+    if weekday in TOU_WEEKEND and weekend == "no_peak":
+        in_window = peak_start <= hour < peak_end or shoulder_start <= hour < shoulder_end
+        return "shoulder" if in_window else "offpeak"
     if weekday in TOU_WEEKEND and weekend != "weekday":
         return weekend
     if peak_start <= hour < peak_end:
@@ -797,11 +862,14 @@ def _bill_components(
     rows: Iterable[Mapping[str, Any]], rates: Mapping[str, float]
 ) -> dict[str, float]:
     materialised = list(rows)
-    energy = (
-        _sum(materialised, "peak") * rates["peak"]
-        + _sum(materialised, "shoulder") * rates["shoulder"]
-        + _sum(materialised, "offpeak") * rates["offpeak"]
-    )
+    if rates.get("blocks"):
+        energy = _block_energy(materialised, rates["blocks"])
+    else:
+        energy = (
+            _sum(materialised, "peak") * rates["peak"]
+            + _sum(materialised, "shoulder") * rates["shoulder"]
+            + _sum(materialised, "offpeak") * rates["offpeak"]
+        )
     export = _sum(materialised, "solar") * rates["export_credit"]
     days = len({row.get("day") for row in materialised})
     # Every household pays its own daily supply charge, so a file with four
@@ -811,7 +879,19 @@ def _bill_components(
     demand = 0.0
     if float(rates.get("demand_rate") or 0) > 0:
         demand = demand_summary(materialised, rates)["charge"]
-    ex_gst = energy + supply + demand - export
+    controlled_kwh = 0.0
+    controlled_days: set[tuple[str, Any]] = set()
+    for row in materialised:
+        if row.get("controlled") is not None:
+            controlled_kwh += float(row.get("controlled") or 0)
+            controlled_days.add((str(row.get("household") or "Unknown"), row.get("day")))
+    controlled_rate = rates.get("controlled_load")
+    if controlled_rate is None:
+        controlled_rate = rates["offpeak"]
+    controlled_charge = controlled_kwh * float(controlled_rate) + float(
+        rates.get("controlled_supply") or 0
+    ) * len(controlled_days)
+    ex_gst = energy + supply + demand + controlled_charge - export
     gst_amount = ex_gst * rates["gst"]
     return {
         "energy": energy,
@@ -820,6 +900,8 @@ def _bill_components(
         "supply_days": float(supply_days),
         "supply_charge": supply,
         "demand_charge": demand,
+        "controlled_kwh": controlled_kwh,
+        "controlled_charge": controlled_charge,
         "tariff_bill_ex_gst": ex_gst,
         "gst_amount": gst_amount,
         "tariff_bill": ex_gst * (1.0 + rates["gst"]),
@@ -1231,6 +1313,8 @@ def get_totals(
         "tariff_bill_ex_gst": components["tariff_bill_ex_gst"],
         "supply_charge": components["supply_charge"],
         "demand_charge": components["demand_charge"],
+        "controlled": components["controlled_kwh"],
+        "controlled_charge": components["controlled_charge"],
         "gst_amount": components["gst_amount"],
         "first_day": min((row["day"] for row in rows), default=None),
         "last_day": max((row["day"] for row in rows), default=None),
@@ -1522,6 +1606,8 @@ def dedupe_rows(rows: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
         target = grouped[key]
         for field in ("peak", "shoulder", "offpeak", "solar", "grid", "consumed"):
             target[field] = float(target.get(field) or 0) + float(row.get(field) or 0)
+        if row.get("controlled") is not None or target.get("controlled") is not None:
+            target["controlled"] = float(target.get("controlled") or 0) + float(row.get("controlled") or 0)
         if row.get("bill") is not None:
             extra = float(row["bill"])
             if target.get("bill") is not None:
@@ -1669,7 +1755,7 @@ def emissions(
         )
     factor = EMISSION_FACTORS[code]
     materialised = list(rows)
-    grid = _sum(materialised, "grid")
+    grid = _sum(materialised, "grid") + _sum(materialised, "controlled")
     solar = _sum(materialised, "solar")
     days = len({row.get("day") for row in materialised})
     scale = 365.0 / days if days else 0.0
@@ -1735,6 +1821,9 @@ def compare_plans(
         scored.append(
             {
                 "name": name,
+                "notes": list(plan.get("notes") or []),
+                "plan_id": plan.get("plan_id"),
+                "source": plan.get("source") or "gridscope",
                 "tariff": rates,
                 "bill": bill,
                 "delta_vs_cheapest": 0.0,
@@ -1770,13 +1859,53 @@ def compare_plans(
 
 
 def load_plans_file(path: str | Path) -> list[dict[str, Any]]:
-    """Read retailer offers from JSON: a list (or {"plans": [...]}) of named rate sets."""
+    """Read plans from JSON: GridScope plans, or CDR plan details from retailers."""
     import json
 
     try:
         payload = json.loads(read_text_file(path))
     except json.JSONDecodeError as exc:
         raise GridScopeError(f"Plans file is not valid JSON: {exc.msg}.") from exc
+    return parse_plans_payload(payload)
+
+
+def _plan_record(name: str, item: Mapping[str, Any]) -> dict[str, Any]:
+    rates = coerce_tariff(item)
+    rates.pop("gst", None)
+    record: dict[str, Any] = {"name": name, **rates}
+    for key in ("notes", "source", "plan_id"):
+        if item.get(key) is not None:
+            record[key] = item[key]
+    return record
+
+
+def parse_plans_payload(payload: Any) -> list[dict[str, Any]]:
+    """Plans from parsed JSON.
+
+    Accepts GridScope's own format (a list, or {"plans": [...]}, of named rate
+    sets) or Consumer Data Right plan details as retailers publish them (one
+    detail, {"data": detail}, or a list of either). CDR plans are converted by
+    gridscope.cdr; ones that cannot be read are skipped with the reason
+    recorded, unless none can be read.
+    """
+    from gridscope.cdr import cdr_details, cdr_to_plan, looks_like_cdr
+
+    if looks_like_cdr(payload):
+        plans: list[dict[str, Any]] = []
+        errors: list[str] = []
+        for detail in cdr_details(payload):
+            try:
+                converted = cdr_to_plan(detail)
+            except ValueError as exc:
+                errors.append(str(exc))
+                continue
+            plans.append(_plan_record(converted["name"], converted))
+        if not plans:
+            raise GridScopeError("No usable electricity plans: " + "; ".join(errors or ["empty file"]))
+        if errors:
+            plans[0].setdefault("notes", [])
+            plans[0]["notes"] = list(plans[0]["notes"]) + [f"Skipped: {message}" for message in errors]
+        return plans
     items = payload.get("plans") if isinstance(payload, dict) else payload
     if not isinstance(items, list) or not items:
         raise GridScopeError("Plans file needs a non-empty list of plans.")
@@ -1787,9 +1916,7 @@ def load_plans_file(path: str | Path) -> list[dict[str, Any]]:
         name = str(item.get("name") or "").strip()
         if not name:
             raise GridScopeError(f"Plan {position} needs a name.")
-        rates = coerce_tariff(item)
-        rates.pop("gst", None)
-        plans.append({"name": name, **rates})
+        plans.append(_plan_record(name, item))
     return plans
 
 
@@ -2039,6 +2166,7 @@ def get_analysis(
             "format": "nem12" if interval_rows else "csv",
             "interval_rows": interval_rows,
             "hourly": any(row.get("hour") is not None for row in filtered),
+            "controlled": any(row.get("controlled") is not None for row in filtered),
         },
         "tou": bool(tou),
         "tou_applied": tou_applied,

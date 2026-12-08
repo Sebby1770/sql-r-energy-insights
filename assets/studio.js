@@ -150,7 +150,14 @@
       peak_end: num("tariff-peak-end", defaults.peak_end),
       shoulder_start: num("tariff-shoulder-start", defaults.shoulder_start),
       shoulder_end: num("tariff-shoulder-end", defaults.shoulder_end),
-      weekend_tier: (document.getElementById("tariff-weekend") || {}).value || defaults.weekend_tier
+      weekend_tier: (document.getElementById("tariff-weekend") || {}).value || defaults.weekend_tier,
+      controlled_supply: num("tariff-controlled-supply", defaults.controlled_supply),
+      controlled_load: (() => {
+        const el = document.getElementById("tariff-controlled");
+        const raw = el ? String(el.value).trim() : "";
+        const parsed = raw === "" ? NaN : Number(raw);
+        return Number.isFinite(parsed) && parsed >= 0 ? parsed : null;
+      })()
     };
   }
 
@@ -200,10 +207,23 @@
     if (weekendEl && rates.weekend_tier) {
       weekendEl.value = rates.weekend_tier;
     }
+    const controlledEl = document.getElementById("tariff-controlled");
+    if (controlledEl && document.activeElement !== controlledEl) {
+      controlledEl.value = rates.controlled_load === null || rates.controlled_load === undefined ? "" : Number(rates.controlled_load).toFixed(2);
+    }
+    const controlledSupplyEl = document.getElementById("tariff-controlled-supply");
+    if (controlledSupplyEl && document.activeElement !== controlledSupplyEl) {
+      controlledSupplyEl.value = Number(rates.controlled_supply || 0).toFixed(2);
+    }
+  }
+
+  function readControlled() {
+    const el = document.getElementById("controlled-toggle");
+    return el ? Boolean(el.checked) : true;
   }
 
   function parseDetails(text) {
-    return GS().parseEnergyTextDetails(text, { dateOrder: readDateOrder() });
+    return GS().parseEnergyTextDetails(text, { dateOrder: readDateOrder(), controlled: readControlled() ? "auto" : "none" });
   }
 
   function parseText(text) {
@@ -281,7 +301,13 @@
       metric("GST", GS().formatMoney(totals.gstAmount ?? totals.gst_amount), "money"),
       metric("Bill ex GST", GS().formatMoney(totals.tariffBillExGst ?? totals.tariff_bill_ex_gst), "money"),
       metric("Tariff bill", GS().formatMoney(totals.tariffBill ?? totals.tariff_bill), "money"),
-      metric("Cost per kWh", GS().formatMoney(totals.cost_per_kwh ?? totals.costPerKwh), "money")
+      metric("Cost per kWh", GS().formatMoney(totals.cost_per_kwh ?? totals.costPerKwh), "money"),
+      ...(analysis.source && analysis.source.controlled
+        ? [
+          metric("Controlled load", `${GS().formatNumber(totals.controlled || 0)} kWh`, "energy"),
+          metric("Controlled load cost", GS().formatMoney(totals.controlled_charge || 0), "money")
+        ]
+        : [])
     ].join("");
   }
 
@@ -479,6 +505,9 @@
     if (estimated > 0) {
       parts.push(`${GS().formatNumber(estimated, 0)} estimated intervals`);
     }
+    if (meta.controlled_channels && meta.controlled_channels.length) {
+      parts.push(`controlled load ${meta.controlled_channels.map((label) => label.split(":")[1]).join(", ")}`);
+    }
     if (meta.skipped_channels && meta.skipped_channels.length) {
       parts.push(`skipped ${meta.skipped_channels.join(", ")}`);
     }
@@ -579,7 +608,9 @@
     ev: "ev-km",
     evc: "ev-consumption",
     state: "emissions-state",
-    order: "date-order"
+    order: "date-order",
+    cl: "tariff-controlled",
+    cls: "tariff-controlled-supply"
   };
 
   function scenarioLink() {
@@ -591,6 +622,8 @@
       }
     }
     params.set("tou", readTou() ? "1" : "0");
+    params.set("cl", (document.getElementById("tariff-controlled") || {}).value || "");
+    params.set("ctl", readControlled() ? "1" : "0");
     params.set("dedupe", readDedupe() ? "1" : "0");
     const url = new URL(window.location.href);
     url.hash = params.toString();
@@ -620,7 +653,7 @@
         applied = true;
       }
     }
-    for (const [key, id] of [["tou", "tou-toggle"], ["dedupe", "dedupe-toggle"]]) {
+    for (const [key, id] of [["tou", "tou-toggle"], ["dedupe", "dedupe-toggle"], ["ctl", "controlled-toggle"]]) {
       const el = document.getElementById(id);
       if (el && params.has(key)) {
         el.checked = params.get(key) === "1";
@@ -760,6 +793,54 @@
     return svgFrame(width, height, `<line x1="${x(0)}" x2="${x(0)}" y1="${pad.top}" y2="${height - pad.bottom}" stroke="${colors.line}" />${bars}`, label);
   }
 
+  function setPlans(plans, label) {
+    state.plans = plans;
+    state.plansLabel = label;
+    const note = $("#plans-note");
+    const reset = $("#reset-plans");
+    if (note) {
+      if (Array.isArray(plans) && plans.length) {
+        const noted = plans.filter((plan) => (plan.notes || []).length).length;
+        note.textContent = `Comparing ${plans.length} plan${plans.length === 1 ? "" : "s"} from ${label}.${noted ? ` ${noted} carry notes on how they were read (open a card).` : ""}`;
+      } else {
+        note.textContent = "Comparing three built-in plans. Load real offers from Energy Made Easy / Consumer Data Right plan files.";
+      }
+    }
+    if (reset) {
+      reset.hidden = !(Array.isArray(plans) && plans.length);
+    }
+    if (state.primaryRows) {
+      refreshView();
+    }
+  }
+
+  function loadPlansText(text, label) {
+    try {
+      const plans = GS().parsePlansPayload(JSON.parse(text));
+      setPlans(plans, label);
+      setStatus("ok", `Loaded ${plans.length} plan${plans.length === 1 ? "" : "s"} from ${label}.`);
+    } catch (error) {
+      setStatus("error", `Could not read plans: ${error.message}`);
+    }
+  }
+
+  function loadSamplePlans(button) {
+    const href = button.getAttribute("data-href") || "";
+    if (!href || window.location.protocol === "file:") {
+      setStatus("error", "Sample plans can't be fetched from a file:// page. Load data/sample_cdr_plans.json with the plans picker, or use the live site.");
+      return;
+    }
+    fetch(href)
+      .then((response) => {
+        if (!response.ok) {
+          throw new Error(`HTTP ${response.status}`);
+        }
+        return response.text();
+      })
+      .then((text) => loadPlansText(text, "the sample retailer plans (fictional retailers)"))
+      .catch((error) => setStatus("error", `Could not load the sample plans (${error.message}).`));
+  }
+
   function renderCoverage(coverage) {
     const target = $("#coverage-callout");
     if (!target) {
@@ -842,6 +923,7 @@
           <span class="plan-bill">${escapeHtml(GS().formatMoney(plan.bill))}</span>
           <span class="plan-delta">${winner ? "Cheapest plate for this tape" : `${escapeHtml(GS().formatMoney(delta))} vs cheapest`}</span>
           ${winner ? '<span class="plan-badge">Winner</span>' : ""}
+          ${(plan.notes || []).length ? `<details class="plan-notes"><summary>${escapeHtml(String(plan.notes.length))} note${plan.notes.length === 1 ? "" : "s"} on how this plan was read</summary><ul>${plan.notes.map((note) => `<li>${escapeHtml(note)}</li>`).join("")}</ul></details>` : ""}
         </article>
       `;
     }).join("");
@@ -1913,12 +1995,36 @@
       touToggle.addEventListener("change", refreshView);
     }
 
+    const controlledToggle = $("#controlled-toggle");
+    if (controlledToggle) {
+      controlledToggle.addEventListener("change", reparseFromText);
+    }
+    const plansFile = $("#plans-file");
+    if (plansFile) {
+      plansFile.addEventListener("change", () => {
+        const file = plansFile.files && plansFile.files[0];
+        if (file) {
+          readFile(file, (text) => loadPlansText(text, file.name));
+        }
+      });
+    }
+    const samplePlans = $("#load-sample-plans");
+    if (samplePlans) {
+      samplePlans.addEventListener("click", () => loadSamplePlans(samplePlans));
+    }
+    const resetPlans = $("#reset-plans");
+    if (resetPlans) {
+      resetPlans.addEventListener("click", () => {
+        setPlans(undefined, "");
+        setStatus("ok", "Back to the three built-in plans.");
+      });
+    }
     const dedupeToggle = $("#dedupe-toggle");
     if (dedupeToggle) {
       dedupeToggle.addEventListener("change", refreshView);
     }
 
-    ["tariff-peak", "tariff-shoulder", "tariff-offpeak", "tariff-export", "tariff-supply", "tariff-gst", "tariff-demand", "tariff-demand-start", "tariff-demand-end", "tariff-peak-start", "tariff-peak-end", "tariff-shoulder-start", "tariff-shoulder-end"].forEach((id) => {
+    ["tariff-peak", "tariff-shoulder", "tariff-offpeak", "tariff-export", "tariff-supply", "tariff-gst", "tariff-demand", "tariff-demand-start", "tariff-demand-end", "tariff-peak-start", "tariff-peak-end", "tariff-shoulder-start", "tariff-shoulder-end", "tariff-controlled", "tariff-controlled-supply"].forEach((id) => {
       const el = document.getElementById(id);
       if (el) {
         el.addEventListener("input", scheduleRefresh);
@@ -2001,6 +2107,10 @@
     }
     if (boot && Array.isArray(boot.plans) && boot.plans.length) {
       state.plans = boot.plans;
+      const fromFile = boot.plans.some((plan) => plan.source === "cdr");
+      if (fromFile) {
+        setPlans(boot.plans, "the plans file given to the CLI");
+      }
     }
     if (boot && boot.battery) {
       const capacityEl = $("#battery-capacity");

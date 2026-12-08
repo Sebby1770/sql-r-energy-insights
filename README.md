@@ -1,6 +1,6 @@
 # GridScope Studio
 
-![version](https://img.shields.io/badge/version-1.1.0-c6f35a)
+![version](https://img.shields.io/badge/version-1.2.0-c6f35a)
 
 **Live site:** [https://sebby1770.github.io/sql-r-energy-insights/](https://sebby1770.github.io/sql-r-energy-insights/)
 
@@ -31,7 +31,7 @@ make demo-py demo-nem12
 The CLI always prints a summary. For the NEM12 sample on a demand tariff ($0.35/kW/day), with a $9,000 battery quote and Victorian emission factors:
 
 ```text
-GridScope 1.1.0
+GridScope 1.2.0
 Source      NEM12 · 30-min intervals · 6408091234
 Records     8760
 Days        365
@@ -128,7 +128,7 @@ python3 -m gridscope data/sample_energy_upload.csv \
 python3 -m gridscope my-nem12.csv --peak-window 15-21 --shoulder-window 7-23 --weekend shoulder
 ```
 
-`--weekend` takes `offpeak`, `shoulder`, `peak`, or `weekday` (weekends follow the weekday windows). Interval readings are re-tiered by your windows. Plans in a `--plans-file` can carry their own `peak_start`/`peak_end`/`shoulder_start`/`shoulder_end`/`weekend_tier`, and each plan bills the same kWh by its own windows. Files with peak/shoulder/off-peak columns keep the split they came with. The studio's tariff editor has the same fields.
+`--weekend` takes `offpeak`, `shoulder`, `peak`, `weekday` (weekends follow the weekday windows), or `no_peak` (weekends use the shoulder hours, with no peak, a common Australian structure). Interval readings are re-tiered by your windows. Plans in a `--plans-file` can carry their own `peak_start`/`peak_end`/`shoulder_start`/`shoulder_end`/`weekend_tier`, and each plan bills the same kWh by its own windows. Files with peak/shoulder/off-peak columns keep the split they came with. The studio's tariff editor has the same fields.
 
 ### Tariff detective
 
@@ -160,6 +160,36 @@ python3 -m gridscope data/sample_nem12.csv --tariff-demand 0.35 --demand-window 
 ```
 
 With a demand rate set, a "Trim the demand peak" recommendation prices a 20% lower monthly peak. The battery what-if trims demand too: x kWh delivered in an hour takes x kW off that hour's peak. The studio's tariff editor has demand rate and window fields.
+
+## Real retailer plans (Consumer Data Right)
+
+Every generally available Australian energy plan is published in the **Consumer Data Right** (CDR) format, which is the data behind Energy Made Easy. GridScope reads those plan files directly, so you can compare real offers on your own meter data:
+
+```sh
+python3 -m gridscope my-nem12.csv --plans --plans-file retailer-plans.json
+```
+
+In the studio, use **Load plans** (or **Try sample retailer plans**) above the plan cards. A file can hold one plan detail, a `{"data": …}` API response, or a list of either.
+
+How a CDR plan is read:
+
+- **Usage rates and windows.** GridScope builds the plan's hour-by-hour tier map for the week from its `timeOfUseRates`, then fits the closest peak window, shoulder window and weekend rule. If any of the 168 weekly hours can't be matched, the plan carries a note saying how many. Differing shoulder rates (`SHOULDER1`/`SHOULDER2`) are averaged by weekly hours.
+- **Stepped single rates** (`volume` blocks) are billed in daily blocks per household. Blocks priced per month or quarter are converted to daily volumes.
+- **Feed-in** uses the retailer scheme, not a closed premium scheme. For time-varying feed-in it takes the rate in force at midday on a weekday, when solar exports.
+- **Supply, demand and controlled load.** It reads the daily supply charge, demand charges (per day, or per month converted to per day; kVA is treated as kW), and controlled-load rates with their own supply.
+- **Not applied, but noted:** extra seasonal periods (the first season is used all year), banded supply, discounts (often conditional) and fees.
+
+Every approximation appears as a note on the plan card and in the CLI output. `data/sample_cdr_plans.json` holds four plans from fictional retailers that exercise each path.
+
+## Controlled load
+
+Many NEM12 files carry a second import channel, usually off-peak hot water on its own meter element. When an NMI has an `E1` channel and further `E` channels (`E2`, `E3`…), the extras are treated as **controlled load**:
+
+- They are kept out of grid import, the tiers and demand.
+- They are billed at the controlled-load rate, plus its own daily supply on days it was metered.
+- If the tariff has no controlled-load rate, they are billed at the off-peak rate.
+
+CSV files can supply a `controlled_load_kwh` column. Use `--no-controlled-load` (or the studio checkbox) to bill every channel as general usage, and `--tariff-controlled` / `--tariff-controlled-supply` to set the rates.
 
 ## Plans and switching
 
@@ -249,7 +279,7 @@ Each flag reports `method` (`mad` or `ratio`), `z_score`, `baseline_kwh` and per
 
 - CSV or NEM12 upload, drag-and-drop (one file to analyse, two to compare), daily and NEM12 sample loaders, and a source badge
 - A hero card showing what this usage could save, with peak-shift (0–30%), solar self-consumption (0–100%), **battery** (0–20 kWh, with payback) and **EV** (0–40,000 km, three charging habits) what-ifs
-- Plan cards with the winner outlined, plus the switch saving against your current tariff
+- Plan cards with the winner outlined, plus the switch saving against your current tariff. **Load real retailer plans** in CDR format (or GridScope JSON), with a note on each card explaining how the plan was read
 - Household filter, date order, TOU toggle, duplicate merge, a grid selector for emissions, and a live tariff editor with demand rate and window, TOU windows and weekend treatment
 - Emissions (grid, solar offset and net tonnes a year) and a demand-charge callout showing each month's peak
 - Weekday/weekend split, a coverage callout, and data-quality flags (duplicates, negatives, estimated and missing intervals)

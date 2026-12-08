@@ -312,3 +312,40 @@ def test_cli_tou_window_flags(tmp_path):
 def test_cli_use_fitted_tariff_needs_bills(capsys):
     assert main([str(NEM12_SAMPLE), "--use-fitted-tariff"]) == 1
     assert "Cannot fit a tariff: No bill column to fit." in capsys.readouterr().err
+
+
+CDR_PLANS = ROOT / "data" / "sample_cdr_plans.json"
+
+
+def test_cli_scores_cdr_plans_and_prints_their_notes(tmp_path, capsys):
+    payload_path = tmp_path / "cdr.json"
+    code = main([str(NEM12_SAMPLE), "--plans", "--plans-file", str(CDR_PLANS), "--json", str(payload_path)])
+    assert code == 0
+    out = capsys.readouterr().out
+    assert "Example Energy · Peak Shift Time of Use" in out
+    assert "· Usage is stepped" in out
+    payload = json.loads(payload_path.read_text(encoding="utf-8"))
+    names = [plan["name"] for plan in payload["plans"]["plans"]]
+    assert len(names) == 4 and all(plan["source"] == "cdr" for plan in payload["plans"]["plans"])
+    assert payload["plans"]["cheapest"] == "Sample Power Co · Seasonal Solar Plus"
+
+
+def test_cli_controlled_load_flags(tmp_path, capsys):
+    from tests.test_real_plans import nem12_with_controlled_load
+
+    nem12 = tmp_path / "cl.csv"
+    nem12.write_text(nem12_with_controlled_load(), encoding="utf-8")
+    out_path = tmp_path / "cl.json"
+    assert main([str(nem12), "--tariff-controlled", "0.15", "--tariff-controlled-supply", "0.05",
+                 "--weekend", "no_peak", "--json", str(out_path)]) == 0
+    out = capsys.readouterr().out
+    assert "Controlled  12.0 kWh on E2" in out
+    payload = json.loads(out_path.read_text(encoding="utf-8"))
+    assert payload["totals"]["controlled"] == pytest.approx(12.0)
+    assert payload["totals"]["controlled_charge"] == pytest.approx(12 * 0.15 + 0.05)
+    assert payload["tariff"]["weekend_tier"] == "no_peak"
+    general_path = tmp_path / "general.json"
+    assert main([str(nem12), "--no-controlled-load", "--json", str(general_path)]) == 0
+    general = json.loads(general_path.read_text(encoding="utf-8"))
+    assert general["totals"]["controlled"] == pytest.approx(0)
+    assert general["totals"]["grid"] == pytest.approx(36.0)

@@ -1,3 +1,16 @@
+# GridScope 1.2 — Real plans
+
+| Decision | Choice | Why |
+| --- | --- | --- |
+| Plan source | CDR `EnergyPlanDetail` files, offline | The official format of every AU plan; no network needed in the studio |
+| Windows | Build the plan's weekly tier map, fit the closest windows, report mismatched hours | Honest when a plan doesn't fit the model exactly |
+| Weekends | Add `no_peak` (shoulder hours, no peak) | A common AU structure that no existing rule could express |
+| Stepped rates | Daily blocks per household | First-block pricing made stepped plans look far cheaper than they are |
+| Feed-in | Retailer scheme; midday rate when time-varying | Premium schemes are closed; solar exports at midday |
+| Controlled load | E1 is general, other E channels are controlled when E1 exists; own rate and supply | Hot water on a separate element is billed separately on real bills |
+
+---
+
 # GridScope 1.1 — Your tariff
 
 | Decision | Choice | Why |

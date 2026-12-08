@@ -12,7 +12,11 @@ numbered records rather than a header row.
 
 Intervals are rolled up to one row per (NMI, day, hour). Import channels (suffix
 starting with E) become ``grid``; export channels (suffix starting with B) become
-``solar``. Because the time of every kWh is known, import is tiered with the same
+``solar``. When an NMI has an E1 channel and further E channels (E2, E3...), the
+extras are its controlled load (typically off-peak hot water on its own meter
+element): they become ``controlled`` kWh, billed at the controlled-load rate,
+and stay out of ``grid``, the tiers and demand. Pass controlled="none" to bill
+every E channel as general usage. Because the time of every kWh is known, import is tiered with the same
 TOU windows as ``apply_tou`` (``tier_source = "interval"``) instead of the
 44/34/22 split used for single-total CSVs.
 
@@ -84,7 +88,9 @@ def _interval_value(raw: str) -> float | None:
     return value if math.isfinite(value) else None
 
 
-def parse_nem12_details(text: str) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+def parse_nem12_details(
+    text: str, controlled: str = "auto"
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Parse NEM12 text into hourly reading rows plus a summary of the file."""
     records = parse_csv_rows(text)
     if not records:
@@ -110,7 +116,8 @@ def parse_nem12_details(text: str) -> tuple[list[dict[str, Any]], dict[str, Any]
                 "export": 0.0,
                 "estimated": 0,
                 "missing": 0,
-                # (interval length, interval index) -> import kWh summed over E channels
+                # suffix -> import kWh; (suffix, interval length, index) -> kWh
+                "import_by_suffix": {},
                 "import_intervals": {},
             }
         return buckets[key]
@@ -131,7 +138,9 @@ def parse_nem12_details(text: str) -> tuple[list[dict[str, Any]], dict[str, Any]
             kwh = value * current["scale"]
             bucket[current["kind"]] += kwh
             if current["kind"] == "import":
-                slot = (length, index)
+                suffix = current["suffix"]
+                bucket["import_by_suffix"][suffix] = bucket["import_by_suffix"].get(suffix, 0.0) + kwh
+                slot = (suffix, length, index)
                 bucket["import_intervals"][slot] = bucket["import_intervals"].get(slot, 0.0) + kwh
             if flags[index] in ESTIMATED_FLAGS:
                 bucket["estimated"] += 1
@@ -242,16 +251,40 @@ def parse_nem12_details(text: str) -> tuple[list[dict[str, Any]], dict[str, Any]
             "No kWh import or export channels were found in this NEM12 file."
         )
 
+    # Which import channels are controlled load: everything but E1, when E1 exists.
+    import_suffixes: dict[str, set[str]] = {}
+    for label in channels:
+        nmi, suffix = label.split(":", 1)
+        if suffix.startswith("E"):
+            import_suffixes.setdefault(nmi, set()).add(suffix)
+    controlled_suffixes: dict[str, set[str]] = {}
+    if controlled != "none":
+        for nmi, suffixes in import_suffixes.items():
+            if "E1" in suffixes and len(suffixes) > 1:
+                controlled_suffixes[nmi] = suffixes - {"E1"}
+
     rows: list[dict[str, Any]] = []
     for key in sorted(buckets):
         bucket = buckets[key]
         day = bucket["date"]
         weekday = weekday_name(day)
-        grid = bucket["import"]
+        cl_suffixes = controlled_suffixes.get(bucket["nmi"], set())
+        grid = 0.0
+        controlled_kwh = 0.0
+        for suffix, kwh in sorted(bucket["import_by_suffix"].items()):
+            if suffix in cl_suffixes:
+                controlled_kwh += kwh
+            else:
+                grid += kwh
         tier = tou_bucket(weekday, bucket["hour"])
-        # Peak demand in the hour: the busiest interval's kWh scaled to kW.
+        # Peak demand in the hour: the busiest interval's general-import kWh
+        # (E channels other than controlled load, summed per interval) as kW.
+        per_interval: dict[tuple[int, int], float] = {}
+        for (suffix, length, index), kwh in sorted(bucket["import_intervals"].items()):
+            if suffix not in cl_suffixes:
+                per_interval[(length, index)] = per_interval.get((length, index), 0.0) + kwh
         demand_kw = max(
-            (kwh * 60.0 / length for (length, _), kwh in sorted(bucket["import_intervals"].items())),
+            (kwh * 60.0 / length for (length, _), kwh in sorted(per_interval.items())),
             default=0.0,
         )
         rows.append(
@@ -273,6 +306,7 @@ def parse_nem12_details(text: str) -> tuple[list[dict[str, Any]], dict[str, Any]
                 "estimated_intervals": bucket["estimated"],
                 "missing_intervals": bucket["missing"],
                 "demand_kw": demand_kw,
+                **({"controlled": controlled_kwh} if cl_suffixes else {}),
             }
         )
 
@@ -283,10 +317,13 @@ def parse_nem12_details(text: str) -> tuple[list[dict[str, Any]], dict[str, Any]
         "interval_minutes": min(interval_minutes) if interval_minutes else None,
         "skipped_channels": sorted(skipped_channels),
         "interval_days": days_seen,
+        "controlled_channels": sorted(
+            f"{nmi}:{suffix}" for nmi, suffixes in controlled_suffixes.items() for suffix in suffixes
+        ),
     }
     return rows, meta
 
 
-def parse_nem12(text: str) -> list[dict[str, Any]]:
-    rows, _ = parse_nem12_details(text)
+def parse_nem12(text: str, controlled: str = "auto") -> list[dict[str, Any]]:
+    rows, _ = parse_nem12_details(text, controlled)
     return rows

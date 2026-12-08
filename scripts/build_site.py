@@ -34,6 +34,7 @@ COPIES = {
     "assets/analysis.js": "analysis.js",
     "data/sample_energy_upload.csv": "sample_energy_upload.csv",
     "data/sample_nem12.csv": "sample_nem12.csv",
+    "data/sample_cdr_plans.json": "sample_cdr_plans.json",
     "web/manifest.webmanifest": "manifest.webmanifest",
     "web/icon.svg": "icon.svg",
     "web/sw.js": "sw.js",
@@ -69,6 +70,7 @@ def build(out_dir: Path) -> list[Path]:
         "sample_energy_upload.csv",
         DEFAULT_TARIFF,
         nem12_href="sample_nem12.csv",
+        plans_href="sample_cdr_plans.json",
         autoload="sample",
     )
     page = template.replace(PLACEHOLDER, panel)

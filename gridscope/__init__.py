@@ -30,6 +30,7 @@ from gridscope.analysis import (
     parse_energy_csv,
     parse_energy_text,
     parse_energy_text_details,
+    parse_plans_payload,
     shift_peak,
     retier,
     simulate_battery,
@@ -40,6 +41,7 @@ from gridscope.analysis import (
     what_if_peak_shift,
     what_if_solar_self,
 )
+from gridscope.cdr import cdr_to_plan, looks_like_cdr
 from gridscope.nem12 import looks_like_nem12, parse_nem12, parse_nem12_details
 
 __version__ = VERSION
@@ -74,6 +76,7 @@ __all__ = [
     "parse_energy_csv",
     "parse_energy_text",
     "parse_energy_text_details",
+    "parse_plans_payload",
     "parse_nem12",
     "parse_nem12_details",
     "shift_peak",

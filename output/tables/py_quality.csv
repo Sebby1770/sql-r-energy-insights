@@ -1,2 +1,2 @@
-records,days,households,grid,solar,consumed,peak,shoulder,offpeak,peak_share,solar_share,bill,tariff_bill,cost_per_kwh,tariff_bill_ex_gst,supply_charge,demand_charge,gst_amount,first_day,last_day
-1460,365,4,21598.39,10222.55,26388.7,8806.99,8574.53,9007.18,33.37409573036944,38.73836149564018,9488.77,9166.468080000002,0.34736338205368217,8333.152800000002,1606.0000000000002,0.0,833.3152800000003,2025-01-01,2025-12-31
+records,days,households,grid,solar,consumed,peak,shoulder,offpeak,peak_share,solar_share,bill,tariff_bill,cost_per_kwh,tariff_bill_ex_gst,supply_charge,demand_charge,controlled,controlled_charge,gst_amount,first_day,last_day
+1460,365,4,21598.39,10222.55,26388.7,8806.99,8574.53,9007.18,33.37409573036944,38.73836149564018,9488.77,9166.468080000002,0.34736338205368217,8333.152800000002,1606.0000000000002,0.0,0.0,0.0,833.3152800000003,2025-01-01,2025-12-31

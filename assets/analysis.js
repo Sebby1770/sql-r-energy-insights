@@ -34,7 +34,7 @@
  *   compare monthly_delta: shared month keys, delta_kwh = right.grid - left.grid
  */
 (function (root) {
-  const VERSION = "1.1.0";
+  const VERSION = "1.2.0";
 
   const DEFAULT_TARIFF = {
     peak: 0.4,
@@ -50,9 +50,10 @@
     peak_end: 20,
     shoulder_start: 7,
     shoulder_end: 22,
-    weekend_tier: "offpeak"
+    weekend_tier: "offpeak",
+    controlled_supply: 0
   };
-  const WEEKEND_TIERS = ["offpeak", "shoulder", "peak", "weekday"];
+  const WEEKEND_TIERS = ["offpeak", "shoulder", "peak", "weekday", "no_peak"];
   const TIME_TIERED = ["interval", "tou"];
   const TARIFF_FIT_MIN_CONFIDENT_DAYS = 30;
 
@@ -172,7 +173,8 @@
   }
 
   function optionalNumber(value) {
-    const cleaned = String(value || "").replace(/[$,\s]/g, "");
+    // `value || ""` would turn a real 0 into "missing"; only null/undefined/"" are missing.
+    const cleaned = String(value === null || value === undefined ? "" : value).replace(/[$,\s]/g, "");
     if (cleaned === "") {
       return null;
     }
@@ -318,8 +320,62 @@
       gst: pick("gst", "gst_rate", "gstRate") ?? DEFAULT_TARIFF.gst,
       demand_rate: pick("demand_rate", "demandRate", "demand") ?? DEFAULT_TARIFF.demand_rate,
       ...demandWindow(source),
-      ...touWindowsFrom(source)
+      ...touWindowsFrom(source),
+      controlled_supply: pick("controlled_supply", "controlledSupply") ?? DEFAULT_TARIFF.controlled_supply,
+      controlled_load: controlledLoadRate(source),
+      blocks: coerceBlocks(source.blocks)
     };
+  }
+
+  function coerceBlocks(raw) {
+    if (!Array.isArray(raw) || !raw.length) {
+      return null;
+    }
+    const blocks = [];
+    for (const item of raw) {
+      if (!Array.isArray(item) || item.length !== 2) {
+        return null;
+      }
+      const volume = item[0] === null || item[0] === undefined ? null : optionalNumber(item[0]);
+      const rate = optionalNumber(item[1]);
+      if (rate === null || (item[0] !== null && item[0] !== undefined && (volume === null || volume <= 0))) {
+        return null;
+      }
+      blocks.push([volume, Math.max(0, rate)]);
+    }
+    blocks[blocks.length - 1][0] = null;
+    return blocks;
+  }
+
+  function blockEnergy(rows, blocks) {
+    const perDay = new Map();
+    for (const row of rows) {
+      const key = String(row.household || "Unknown") + KEY_SEP + String(row.day);
+      perDay.set(key, (perDay.get(key) || 0) + ((Number(row.peak) || 0) + (Number(row.shoulder) || 0) + (Number(row.offpeak) || 0)));
+    }
+    let total = 0;
+    for (const key of Array.from(perDay.keys()).sort(compareText)) {
+      let remaining = perDay.get(key);
+      for (const [volume, rate] of blocks) {
+        if (remaining <= 0) {
+          break;
+        }
+        const take = volume === null ? remaining : Math.min(remaining, volume);
+        total += take * rate;
+        remaining -= take;
+      }
+    }
+    return total;
+  }
+
+  function controlledLoadRate(source) {
+    for (const name of ["controlled_load", "controlledLoad"]) {
+      if (source[name] !== undefined && source[name] !== null && source[name] !== "") {
+        const parsed = optionalNumber(source[name]);
+        return parsed === null ? null : Math.max(0, parsed);
+      }
+    }
+    return null;
   }
 
   function touWindowsFrom(source) {
@@ -407,6 +463,7 @@
       grid: pickColumn(headers, ["grid_import_kwh", "import_kwh", "grid_kwh", "usage_kwh", "consumption_kwh"]),
       total: pickColumn(headers, ["total_kwh", "consumed_kwh", "energy_kwh", "kwh"]),
       bill: pickColumn(headers, ["estimated_bill", "bill", "cost", "amount", "charge"]),
+      controlled: pickColumn(headers, ["controlled_load_kwh", "controlled_kwh", "cl_kwh", "controlled_load"]),
       hour: pickColumn(headers, ["hour", "interval_hour", "tod_hour", "hour_of_day"]),
       time: pickColumn(headers, ["time", "interval_time", "start_time", "read_time", "interval_start"])
     };
@@ -444,6 +501,7 @@
       const solar = col.solar !== -1 ? toNumber(raw[col.solar]) : 0;
       const grid = col.grid !== -1 ? toNumber(raw[col.grid]) : Math.max(0, consumed - solar);
       const bill = col.bill !== -1 ? optionalNumber(raw[col.bill]) : null;
+      const controlledKwh = col.controlled !== -1 ? toNumber(raw[col.controlled]) : null;
       let hour = parsedDate.hour;
       for (const hourCol of [col.time, col.hour]) {
         if (hourCol !== -1) {
@@ -470,7 +528,8 @@
         bill,
         consumed,
         tier_source: hasTieredUsage ? "csv" : "split",
-        tierSource: hasTieredUsage ? "csv" : "split"
+        tierSource: hasTieredUsage ? "csv" : "split",
+        ...(controlledKwh !== null ? { controlled: controlledKwh } : {})
       });
     }
 
@@ -518,7 +577,8 @@
     return Number.isFinite(value) ? value : null;
   }
 
-  function parseNem12Details(text) {
+  function parseNem12Details(text, controlled) {
+    const controlledMode = controlled || "auto";
     const records = parseCsv(text);
     if (!records.length) {
       throw new Error("The NEM12 file is empty.");
@@ -535,7 +595,7 @@
     const bucketFor = (nmi, date, hour) => {
       const key = JSON.stringify([nmi, isoDay(date), hour]);
       if (!buckets.has(key)) {
-        buckets.set(key, { nmi, date, hour, import: 0, export: 0, estimated: 0, missing: 0, importIntervals: new Map() });
+        buckets.set(key, { nmi, date, hour, import: 0, export: 0, estimated: 0, missing: 0, importBySuffix: new Map(), importIntervals: new Map() });
       }
       return buckets.get(key);
     };
@@ -550,7 +610,8 @@
         const kwh = value * current.scale;
         bucket[current.kind] += kwh;
         if (current.kind === "import") {
-          const slot = `${current.interval}|${index}`;
+          bucket.importBySuffix.set(current.suffix, (bucket.importBySuffix.get(current.suffix) || 0) + kwh);
+          const slot = JSON.stringify([current.suffix, current.interval, index]);
           bucket.importIntervals.set(slot, (bucket.importIntervals.get(slot) || 0) + kwh);
         }
         if (NEM12_ESTIMATED.has(flags[index])) {
@@ -670,14 +731,52 @@
       }
       return 0;
     });
+    const importSuffixes = new Map();
+    for (const label of channels) {
+      const [nmi, suffix] = label.split(":");
+      if (suffix.startsWith("E")) {
+        if (!importSuffixes.has(nmi)) {
+          importSuffixes.set(nmi, new Set());
+        }
+        importSuffixes.get(nmi).add(suffix);
+      }
+    }
+    const controlledSuffixes = new Map();
+    if (controlledMode !== "none") {
+      for (const [nmi, suffixes] of importSuffixes.entries()) {
+        if (suffixes.has("E1") && suffixes.size > 1) {
+          controlledSuffixes.set(nmi, new Set(Array.from(suffixes).filter((suffix) => suffix !== "E1")));
+        }
+      }
+    }
     const rows = keys.map((key) => {
       const bucket = buckets.get(key);
       const weekday = weekdayName(bucket.date);
-      const grid = bucket.import;
+      const clSuffixes = controlledSuffixes.get(bucket.nmi) || new Set();
+      let grid = 0;
+      let controlledKwh = 0;
+      for (const suffix of Array.from(bucket.importBySuffix.keys()).sort(compareText)) {
+        const kwh = bucket.importBySuffix.get(suffix);
+        if (clSuffixes.has(suffix)) {
+          controlledKwh += kwh;
+        } else {
+          grid += kwh;
+        }
+      }
       const tier = touBucket(weekday, bucket.hour);
+      const slots = Array.from(bucket.importIntervals.keys()).map((slot) => [JSON.parse(slot), slot]).sort((a, b) =>
+        compareText(a[0][0], b[0][0]) || a[0][1] - b[0][1] || a[0][2] - b[0][2]
+      );
+      const perInterval = new Map();
+      for (const [[suffix, length, index], slot] of slots) {
+        if (!clSuffixes.has(suffix)) {
+          const intervalKey = `${length}|${index}`;
+          perInterval.set(intervalKey, (perInterval.get(intervalKey) || 0) + bucket.importIntervals.get(slot));
+        }
+      }
       let demandKw = 0;
-      for (const [slot, kwh] of bucket.importIntervals.entries()) {
-        const length = Number(slot.split("|")[0]);
+      for (const [intervalKey, kwh] of perInterval.entries()) {
+        const length = Number(intervalKey.split("|")[0]);
         demandKw = Math.max(demandKw, (kwh * 60) / length);
       }
       return {
@@ -699,7 +798,8 @@
         tierSource: "interval",
         estimated_intervals: bucket.estimated,
         missing_intervals: bucket.missing,
-        demand_kw: demandKw
+        demand_kw: demandKw,
+        ...(clSuffixes.size ? { controlled: controlledKwh } : {})
       };
     });
     const meta = {
@@ -708,13 +808,16 @@
       channels,
       interval_minutes: intervalMinutes.size ? Math.min(...intervalMinutes) : null,
       skipped_channels: Array.from(skipped).sort(),
-      interval_days: daysSeen
+      interval_days: daysSeen,
+      controlled_channels: Array.from(controlledSuffixes.entries())
+        .flatMap(([nmi, suffixes]) => Array.from(suffixes).map((suffix) => `${nmi}:${suffix}`))
+        .sort(compareText)
     };
     return { rows, meta };
   }
 
-  function parseNem12(text) {
-    return parseNem12Details(text).rows;
+  function parseNem12(text, controlled) {
+    return parseNem12Details(text, controlled).rows;
   }
 
   function detectFormat(text) {
@@ -723,11 +826,11 @@
 
   function parseEnergyTextDetails(text, options) {
     if (looksLikeNem12(text)) {
-      return parseNem12Details(text);
+      return parseNem12Details(text, (options || {}).controlled);
     }
     return {
       rows: parseEnergyCsv(text, options),
-      meta: { format: "csv", nmis: [], channels: [], interval_minutes: null, skipped_channels: [], interval_days: 0 }
+      meta: { format: "csv", nmis: [], channels: [], interval_minutes: null, skipped_channels: [], interval_days: 0, controlled_channels: [] }
     };
   }
 
@@ -745,7 +848,13 @@
 
   function touBucket(weekday, hour, rates) {
     const windows = rates || DEFAULT_TARIFF;
-    if ((weekday === "Sat" || weekday === "Sun") && windows.weekend_tier !== "weekday") {
+    const weekend = weekday === "Sat" || weekday === "Sun";
+    if (weekend && windows.weekend_tier === "no_peak") {
+      const inWindow = (hour >= windows.peak_start && hour < windows.peak_end)
+        || (hour >= windows.shoulder_start && hour < windows.shoulder_end);
+      return inWindow ? "shoulder" : "offpeak";
+    }
+    if (weekend && windows.weekend_tier !== "weekday") {
       return windows.weekend_tier;
     }
     if (hour >= windows.peak_start && hour < windows.peak_end) {
@@ -954,16 +1063,25 @@
   function billComponents(rows, tariff) {
     const rates = coerceTariff(tariff);
     const sums = energySums(rows);
-    const energy =
-      sums.peak * rates.peak +
-      sums.shoulder * rates.shoulder +
-      sums.offpeak * rates.offpeak;
+    const energy = rates.blocks
+      ? blockEnergy(rows, rates.blocks)
+      : sums.peak * rates.peak + sums.shoulder * rates.shoulder + sums.offpeak * rates.offpeak;
     const exportCredit = sums.solar * rates.export_credit;
     const days = sums.days;
     // Each household pays its own daily supply charge.
     const supplyCharge = rates.daily_supply * sums.supplyDays;
     const demandCharge = rates.demand_rate > 0 ? demandSummary(rows, rates).charge : 0;
-    const exGst = energy + supplyCharge + demandCharge - exportCredit;
+    let controlledKwh = 0;
+    const controlledDays = new Set();
+    for (const row of rows) {
+      if (row.controlled !== null && row.controlled !== undefined) {
+        controlledKwh += Number(row.controlled) || 0;
+        controlledDays.add(String(row.household || "Unknown") + KEY_SEP + String(row.day));
+      }
+    }
+    const controlledRate = rates.controlled_load === null || rates.controlled_load === undefined ? rates.offpeak : rates.controlled_load;
+    const controlledCharge = controlledKwh * controlledRate + (Number(rates.controlled_supply) || 0) * controlledDays.size;
+    const exGst = energy + supplyCharge + demandCharge + controlledCharge - exportCredit;
     const gstAmount = exGst * rates.gst;
     const incGst = exGst * (1 + rates.gst);
     return {
@@ -974,6 +1092,8 @@
       supplyCharge,
       demand_charge: demandCharge,
       demandCharge,
+      controlled_kwh: controlledKwh,
+      controlled_charge: controlledCharge,
       tariff_bill_ex_gst: exGst,
       tariffBillExGst: exGst,
       gst_amount: gstAmount,
@@ -1375,6 +1495,8 @@
       supply_charge: components.supply_charge,
       demand_charge: components.demand_charge,
       demandCharge: components.demand_charge,
+      controlled: components.controlled_kwh,
+      controlled_charge: components.controlled_charge,
       gstAmount: components.gst_amount,
       gst_amount: components.gst_amount,
       first_day: days.length ? days[0] : null,
@@ -1632,6 +1754,9 @@
       for (const field of ["peak", "shoulder", "offpeak", "solar", "grid", "consumed"]) {
         target[field] = (Number(target[field]) || 0) + (Number(row[field]) || 0);
       }
+      if ((row.controlled !== null && row.controlled !== undefined) || (target.controlled !== null && target.controlled !== undefined)) {
+        target.controlled = (Number(target.controlled) || 0) + (Number(row.controlled) || 0);
+      }
       if (row.bill !== null && row.bill !== undefined) {
         if (target.bill !== null && target.bill !== undefined) {
           target.bill += row.bill;
@@ -1765,7 +1890,7 @@
       throw new Error(`Unknown state '${state}'; use one of ${Object.keys(EMISSION_FACTORS).join(", ")}.`);
     }
     const factor = EMISSION_FACTORS[code];
-    const grid = sum(rows, "grid");
+    const grid = sum(rows, "grid") + sum(rows, "controlled");
     const solar = sum(rows, "solar");
     const days = new Set(rows.map((row) => row.day)).size;
     const scale = days ? 365 / days : 0;
@@ -1812,6 +1937,9 @@
       const bill = estimateBill(planRows, rates);
       return {
         name: plan.name || "Plan",
+        notes: Array.isArray(plan.notes) ? plan.notes.slice() : [],
+        plan_id: plan.plan_id === undefined ? null : plan.plan_id,
+        source: plan.source || "gridscope",
         tariff: rates,
         bill,
         delta_vs_cheapest: 0,
@@ -1838,6 +1966,515 @@
       switch_saving: switchSaving,
       switchSaving
     };
+  }
+
+  // ---- Consumer Data Right plans (mirrors gridscope/cdr.py) ----
+  const CDR_DAYS = ["MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN"];
+  const CDR_TIER = { PEAK: "peak", SHOULDER: "shoulder", SHOULDER1: "shoulder", SHOULDER2: "shoulder", OFF_PEAK: "offpeak" };
+  const CDR_DAYS_PER_MONTH = 365 / 12;
+  const CDR_PERIOD_DAYS = { P1D: 1, P7D: 7, P1W: 7, P1M: CDR_DAYS_PER_MONTH, P3M: 3 * CDR_DAYS_PER_MONTH, P1Y: 365 };
+
+  function cdrBlocks(single, notes) {
+    const priced = (single.rates || []).filter((rate) => rate && typeof rate === "object" && cdrAmount(rate.unitPrice) !== null);
+    if (priced.length < 2) {
+      return null;
+    }
+    const period = String(single.period || "P1D").toUpperCase();
+    let days = Object.prototype.hasOwnProperty.call(CDR_PERIOD_DAYS, period) ? CDR_PERIOD_DAYS[period] : null;
+    if (days === null) {
+      notes.push(`Stepped rate period ${period} not recognised; treated as daily.`);
+      days = 1;
+    } else if (period !== "P1D") {
+      notes.push(`Stepped blocks are per ${period}; converted to daily volumes.`);
+    }
+    const blocks = priced.map((rate) => {
+      const volume = cdrAmount(rate.volume);
+      return [volume === null ? null : volume / days, cdrAmount(rate.unitPrice)];
+    });
+    blocks[blocks.length - 1][0] = null;
+    const shown = blocks.map(([volume, price]) => `$${price.toFixed(4)}${volume === null ? "" : ` for the first ${Number(volume.toPrecision(6))} kWh a day`}`).join(", ");
+    notes.push(`Usage is stepped (${shown}); billed in daily blocks per household.`);
+    return blocks;
+  }
+
+  function looksLikeCdr(payload) {
+    if (Array.isArray(payload)) {
+      return payload.length > 0 && payload.every(looksLikeCdr);
+    }
+    if (!payload || typeof payload !== "object") {
+      return false;
+    }
+    if (Object.prototype.hasOwnProperty.call(payload, "data") && payload.data && typeof payload.data === "object") {
+      const data = payload.data;
+      if (!Array.isArray(data) && Array.isArray(data.plans)) {
+        return looksLikeCdr(data.plans);
+      }
+      return looksLikeCdr(data);
+    }
+    return Object.prototype.hasOwnProperty.call(payload, "planId")
+      && (Object.prototype.hasOwnProperty.call(payload, "electricityContract") || Object.prototype.hasOwnProperty.call(payload, "gasContract"));
+  }
+
+  function cdrDetails(payload) {
+    if (Array.isArray(payload)) {
+      return payload.flatMap(cdrDetails);
+    }
+    if (payload && typeof payload === "object" && Object.prototype.hasOwnProperty.call(payload, "data")) {
+      const data = payload.data;
+      if (data && !Array.isArray(data) && Array.isArray(data.plans)) {
+        return cdrDetails(data.plans);
+      }
+      return cdrDetails(data);
+    }
+    return payload && typeof payload === "object" ? [payload] : [];
+  }
+
+  function cdrAmount(value) {
+    if (value === null || value === undefined || value === "") {
+      return null;
+    }
+    const text = String(value).trim();
+    if (!/^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/.test(text)) {
+      return null;
+    }
+    const number = Number(text);
+    return Number.isFinite(number) ? number : null;
+  }
+
+  function cdrTime(value) {
+    const text = String(value || "").trim().toUpperCase();
+    const match = text.match(/^T?(\d{2}):?(\d{2})(?::?(\d{2}))?/);
+    if (!match) {
+      return null;
+    }
+    const hours = Number(match[1]);
+    const minutes = Number(match[2]);
+    if (hours > 24 || minutes > 59) {
+      return null;
+    }
+    const total = hours * 60 + minutes;
+    if (total >= 23 * 60 + 59) {
+      return 24 * 60;
+    }
+    return Math.min(total, 24 * 60);
+  }
+
+  function cdrContains(start, end, minute) {
+    const from = start === null ? 0 : start;
+    const to = end === null ? 24 * 60 : end;
+    if (from === to) {
+      return true;
+    }
+    if (from < to) {
+      return minute >= from && minute < to;
+    }
+    return minute >= from || minute < to;
+  }
+
+  function cdrDays(window, fallback) {
+    const days = window && Array.isArray(window.days) ? window.days : fallback;
+    return (days || []).map((day) => String(day).toUpperCase());
+  }
+
+  function cdrFirstRate(rates, notes, label) {
+    if (!Array.isArray(rates) || !rates.length) {
+      return null;
+    }
+    const priced = rates.filter((rate) => rate && typeof rate === "object" && cdrAmount(rate.unitPrice) !== null);
+    if (!priced.length) {
+      return null;
+    }
+    if (priced.length > 1) {
+      const blocks = priced.map((rate) => `$${cdrAmount(rate.unitPrice).toFixed(4)}${rate.volume ? ` for ${rate.volume} kWh` : ""}`).join(", ");
+      notes.push(`${label} is stepped (${blocks}); billed at the first block's rate.`);
+    }
+    return cdrAmount(priced[0].unitPrice);
+  }
+
+  function cdrWeekMap(entries, notes) {
+    const week = CDR_DAYS.map(() => new Array(24).fill("offpeak"));
+    const covered = CDR_DAYS.map(() => new Array(24).fill(false));
+    for (const entry of entries) {
+      const tier = CDR_TIER[String(entry.type || "").toUpperCase()];
+      if (!tier) {
+        continue;
+      }
+      for (const window of entry.timeOfUse || []) {
+        const days = cdrDays(window, []);
+        const start = cdrTime(window.startTime);
+        const end = cdrTime(window.endTime);
+        CDR_DAYS.forEach((day, d) => {
+          if (!days.includes(day)) {
+            return;
+          }
+          for (let hour = 0; hour < 24; hour += 1) {
+            if (cdrContains(start, end, hour * 60)) {
+              week[d][hour] = tier;
+              covered[d][hour] = true;
+            }
+          }
+        });
+      }
+    }
+    let uncovered = 0;
+    covered.forEach((day) => day.forEach((flag) => {
+      if (!flag) {
+        uncovered += 1;
+      }
+    }));
+    if (uncovered) {
+      notes.push(`${uncovered} weekly hours have no time-of-use window; treated as off-peak.`);
+    }
+    return week;
+  }
+
+  function cdrModelTier(day, hour, windows) {
+    if (day >= 5 && windows.weekend_tier === "no_peak") {
+      const inWindow = (hour >= windows.peak_start && hour < windows.peak_end)
+        || (hour >= windows.shoulder_start && hour < windows.shoulder_end);
+      return inWindow ? "shoulder" : "offpeak";
+    }
+    if (day >= 5 && windows.weekend_tier !== "weekday") {
+      return windows.weekend_tier;
+    }
+    if (hour >= windows.peak_start && hour < windows.peak_end) {
+      return "peak";
+    }
+    if (hour >= windows.shoulder_start && hour < windows.shoulder_end) {
+      return "shoulder";
+    }
+    return "offpeak";
+  }
+
+  function cdrFitWindows(week) {
+    const span = (tier) => {
+      const hours = new Set();
+      for (let d = 0; d < 5; d += 1) {
+        for (let h = 0; h < 24; h += 1) {
+          if (week[d][h] === tier) {
+            hours.add(h);
+          }
+        }
+      }
+      const sorted = Array.from(hours).sort((a, b) => a - b);
+      return sorted.length ? [sorted[0], sorted[sorted.length - 1] + 1] : [0, 0];
+    };
+    const [peakStart, peakEnd] = span("peak");
+    const [shoulderStart, shoulderEnd] = span("shoulder");
+    let best = null;
+    for (const weekend of ["offpeak", "weekday", "no_peak", "shoulder", "peak"]) {
+      const windows = { peak_start: peakStart, peak_end: peakEnd, shoulder_start: shoulderStart, shoulder_end: shoulderEnd, weekend_tier: weekend };
+      let misses = 0;
+      for (let d = 0; d < 7; d += 1) {
+        for (let h = 0; h < 24; h += 1) {
+          if (cdrModelTier(d, h, windows) !== week[d][h]) {
+            misses += 1;
+          }
+        }
+      }
+      if (best === null || misses < best[0]) {
+        best = [misses, windows];
+      }
+    }
+    return { windows: best[1], misses: best[0] };
+  }
+
+  function cdrWeightedRate(entries, tier, notes) {
+    const priced = [];
+    for (const entry of entries) {
+      if (CDR_TIER[String(entry.type || "").toUpperCase()] !== tier) {
+        continue;
+      }
+      const rate = cdrFirstRate(entry.rates, notes, `${entry.displayName || entry.type} rate`);
+      if (rate === null) {
+        continue;
+      }
+      let hours = 0;
+      for (const window of entry.timeOfUse || []) {
+        const days = cdrDays(window, []);
+        const start = cdrTime(window.startTime);
+        const end = cdrTime(window.endTime);
+        for (const day of CDR_DAYS) {
+          if (!days.includes(day)) {
+            continue;
+          }
+          for (let h = 0; h < 24; h += 1) {
+            if (cdrContains(start, end, h * 60)) {
+              hours += 1;
+            }
+          }
+        }
+      }
+      priced.push([rate, Math.max(hours, 1)]);
+    }
+    if (!priced.length) {
+      return null;
+    }
+    if (new Set(priced.map(([rate]) => rate)).size > 1) {
+      let total = 0;
+      let weighted = 0;
+      for (const [rate, hours] of priced) {
+        total += hours;
+        weighted += rate * hours;
+      }
+      const averaged = weighted / total;
+      notes.push(`${tier.charAt(0).toUpperCase()}${tier.slice(1)} rates differ by window; averaged by weekly hours ($${averaged.toFixed(4)}).`);
+      return averaged;
+    }
+    return priced[0][0];
+  }
+
+  function cdrFeedIn(tariffs, notes) {
+    if (!Array.isArray(tariffs) || !tariffs.length) {
+      return null;
+    }
+    const ranked = tariffs
+      .filter((t) => t && typeof t === "object")
+      .map((t, index) => ({ t, index }))
+      .sort((a, b) => {
+        const premium = (x) => (String(x.t.scheme || "").toUpperCase() === "PREMIUM" ? 1 : 0);
+        const notRetailer = (x) => (String(x.t.payerType || "").toUpperCase() !== "RETAILER" ? 1 : 0);
+        return premium(a) - premium(b) || notRetailer(a) - notRetailer(b) || a.index - b.index;
+      })
+      .map((x) => x.t);
+    if (!ranked.length) {
+      return null;
+    }
+    const chosen = ranked[0];
+    if (String(chosen.tariffUType || "") === "timeVaryingTariffs" || (!chosen.singleTariff && chosen.timeVaryingTariffs)) {
+      const varying = (chosen.timeVaryingTariffs || []).filter((v) => v && typeof v === "object");
+      for (const entry of varying) {
+        for (const window of entry.timeVariations || []) {
+          const days = cdrDays(window, CDR_DAYS);
+          if (days.includes("MON") && cdrContains(cdrTime(window.startTime), cdrTime(window.endTime), 12 * 60)) {
+            const rate = cdrFirstRate(entry.rates, notes, "Feed-in");
+            notes.push("Feed-in varies by time; using the rate at midday on weekdays, when solar exports.");
+            return rate;
+          }
+        }
+      }
+      if (varying.length) {
+        notes.push("Feed-in varies by time; no window covers midday, using the first rate.");
+        return cdrFirstRate(varying[0].rates, notes, "Feed-in");
+      }
+      return null;
+    }
+    return cdrFirstRate((chosen.singleTariff || {}).rates, notes, "Feed-in");
+  }
+
+  function cdrControlledLoad(entries, notes) {
+    if (!Array.isArray(entries) || !entries.length) {
+      return [null, null];
+    }
+    const entry = entries[0];
+    if (entries.length > 1) {
+      notes.push(`${entries.length} controlled-load tariffs; using '${entry.displayName || "the first"}'.`);
+    }
+    const single = entry.singleRate;
+    if (single && typeof single === "object" && Object.keys(single).length) {
+      return [cdrFirstRate(single.rates, notes, "Controlled load"), cdrAmount(single.dailySupplyCharge)];
+    }
+    const tou = (entry.timeOfUseRates || []).filter((t) => t && typeof t === "object");
+    if (tou.length) {
+      const offpeak = tou.find((t) => String(t.type || "").toUpperCase() === "OFF_PEAK") || tou[0];
+      notes.push("Controlled load has time-of-use rates; using its off-peak rate.");
+      return [cdrFirstRate(offpeak.rates, notes, "Controlled load"), cdrAmount(offpeak.dailySupplyCharge)];
+    }
+    return [null, null];
+  }
+
+  function cdrDemand(periods, notes) {
+    for (const period of periods) {
+      for (const charge of period.demandCharges || []) {
+        if (!charge || typeof charge !== "object") {
+          continue;
+        }
+        const amount = cdrAmount(charge.amount);
+        if (amount === null) {
+          continue;
+        }
+        const unit = String(charge.measureUnit || "KW").toUpperCase();
+        if (unit !== "KW" && unit !== "KVA") {
+          notes.push(`Demand charge measured in ${unit} is not supported; ignored.`);
+          continue;
+        }
+        if (unit === "KVA") {
+          notes.push("Demand charge is per kVA; treated as per kW (power factor 1).");
+        }
+        const per = String(charge.chargePeriod || "DAY").toUpperCase();
+        let rate = amount;
+        if (per === "MONTH") {
+          rate = amount / CDR_DAYS_PER_MONTH;
+          notes.push("Demand charge is per month; converted to a daily rate.");
+        } else if (per !== "DAY") {
+          notes.push(`Demand charge period ${per} treated as per day.`);
+        }
+        if (String(charge.measurementPeriod || "MONTH").toUpperCase() !== "MONTH") {
+          notes.push("Demand is measured over a different period; billed on each month's peak.");
+        }
+        const days = new Set(cdrDays(charge, ["MON", "TUE", "WED", "THU", "FRI"]));
+        if (days.has("SAT") || days.has("SUN")) {
+          notes.push("Demand window includes weekends; GridScope bills weekday demand only.");
+        }
+        const start = cdrTime(charge.startTime);
+        const end = cdrTime(charge.endTime);
+        let startHour = start === null ? 0 : Math.floor(start / 60);
+        let endHour = end === null ? 24 : Math.ceil(end / 60);
+        if (endHour <= startHour) {
+          notes.push("Demand window wraps midnight; using the default 15-21 window.");
+          startHour = 15;
+          endHour = 21;
+        }
+        return { demand_rate: rate, demand_start: startHour, demand_end: endHour };
+      }
+    }
+    return null;
+  }
+
+  function cdrToPlan(detail) {
+    const notes = [];
+    const brand = String(detail.brandName || detail.brand || "").trim();
+    const display = String(detail.displayName || detail.planId || "Plan").trim();
+    const name = brand ? `${brand} · ${display}` : display;
+    const contract = detail.electricityContract;
+    if (!contract || typeof contract !== "object") {
+      throw new Error(`${name}: no electricity contract (gas-only plan or a summary without details).`);
+    }
+    const periods = (contract.tariffPeriod || []).filter((p) => p && typeof p === "object");
+    if (!periods.length) {
+      throw new Error(`${name}: the electricity contract has no tariff periods.`);
+    }
+    const seasonKey = JSON.stringify([periods[0].startDate ?? null, periods[0].endDate ?? null]);
+    const season = periods.filter((p) => JSON.stringify([p.startDate ?? null, p.endDate ?? null]) === seasonKey);
+    const others = new Set(periods.map((p) => JSON.stringify([p.startDate ?? null, p.endDate ?? null]))).size - 1;
+    if (others) {
+      notes.push(`Has ${others + 1} seasonal tariff periods; using ${periods[0].displayName || "the first"} (${periods[0].startDate || "01-01"} to ${periods[0].endDate || "12-31"}) all year.`);
+    }
+    const plan = { name, source: "cdr", plan_id: detail.planId === undefined ? null : detail.planId };
+    let supply = null;
+    for (const period of season) {
+      if (String(period.dailySupplyChargeType || "").toUpperCase() === "BAND") {
+        const bands = period.bandedDailySupplyCharges || [];
+        if (bands.length) {
+          supply = cdrAmount(bands[0].unitPrice);
+          notes.push("Daily supply is banded; using the first band.");
+        }
+      } else if (supply === null) {
+        supply = cdrAmount(period.dailySupplyCharge);
+      }
+    }
+    plan.daily_supply = supply === null ? 0 : supply;
+    if (supply === null) {
+      notes.push("No daily supply charge listed; using 0.");
+    }
+    const energy = season.find((p) => ["singleRate", "timeOfUseRates"].includes(String(p.rateBlockUType || "")) || p.singleRate || p.timeOfUseRates);
+    if (!energy) {
+      throw new Error(`${name}: no energy rates (singleRate or timeOfUseRates) in the tariff period.`);
+    }
+    const touEntries = (energy.timeOfUseRates || []).filter((t) => t && typeof t === "object");
+    if (String(energy.rateBlockUType || "") === "timeOfUseRates" || (touEntries.length && !energy.singleRate)) {
+      const week = cdrWeekMap(touEntries, notes);
+      const fitted = cdrFitWindows(week);
+      if (fitted.misses) {
+        notes.push(`${fitted.misses} of 168 weekly hours differ from this plan's exact time-of-use windows.`);
+      }
+      const peak = cdrWeightedRate(touEntries, "peak", notes);
+      const offpeak = cdrWeightedRate(touEntries, "offpeak", notes);
+      const shoulder = cdrWeightedRate(touEntries, "shoulder", notes);
+      if (peak === null && offpeak === null && shoulder === null) {
+        throw new Error(`${name}: time-of-use rates carry no prices.`);
+      }
+      const fallback = [offpeak, shoulder, peak].find((rate) => rate !== null);
+      Object.assign(plan, {
+        peak: peak !== null ? peak : fallback,
+        shoulder: shoulder !== null ? shoulder : (offpeak !== null ? offpeak : fallback),
+        offpeak: offpeak !== null ? offpeak : fallback,
+        ...fitted.windows
+      });
+    } else {
+      const single = energy.singleRate || {};
+      const blocks = cdrBlocks(single, notes);
+      if (blocks) {
+        plan.blocks = blocks;
+      }
+      let rate = blocks ? blocks[0][1] : cdrFirstRate(single.rates, notes, "Usage rate");
+      if (rate === null) {
+        rate = cdrAmount(single.generalUnitPrice);
+      }
+      if (rate === null) {
+        throw new Error(`${name}: the single rate carries no price.`);
+      }
+      Object.assign(plan, { peak: rate, shoulder: rate, offpeak: rate });
+    }
+    const feedIn = cdrFeedIn(contract.solarFeedInTariff, notes);
+    plan.export_credit = feedIn === null ? 0 : feedIn;
+    const demand = cdrDemand(season, notes);
+    if (demand) {
+      Object.assign(plan, demand);
+    }
+    const [controlledRate, controlledSupply] = cdrControlledLoad(contract.controlledLoad, notes);
+    if (controlledRate !== null) {
+      plan.controlled_load = controlledRate;
+    }
+    if (controlledSupply !== null) {
+      plan.controlled_supply = controlledSupply;
+    }
+    if (Array.isArray(contract.discounts) && contract.discounts.length) {
+      notes.push(`${contract.discounts.length} discount(s) not applied (often conditional, e.g. pay on time).`);
+    }
+    if ((Array.isArray(contract.fees) && contract.fees.length) || (Array.isArray(detail.meteringCharges) && detail.meteringCharges.length)) {
+      notes.push("Fees and metering charges are not included.");
+    }
+    plan.notes = notes;
+    return plan;
+  }
+
+  function planRecord(name, item) {
+    const rates = coerceTariff(item);
+    delete rates.gst;
+    const record = { name, ...rates };
+    for (const key of ["notes", "source", "plan_id"]) {
+      if (item[key] !== undefined && item[key] !== null) {
+        record[key] = item[key];
+      }
+    }
+    return record;
+  }
+
+  function parsePlansPayload(payload) {
+    if (looksLikeCdr(payload)) {
+      const plans = [];
+      const errors = [];
+      for (const detail of cdrDetails(payload)) {
+        try {
+          const converted = cdrToPlan(detail);
+          plans.push(planRecord(converted.name, converted));
+        } catch (error) {
+          errors.push(error.message);
+        }
+      }
+      if (!plans.length) {
+        throw new Error(`No usable electricity plans: ${(errors.length ? errors : ["empty file"]).join("; ")}`);
+      }
+      if (errors.length) {
+        plans[0].notes = (plans[0].notes || []).concat(errors.map((message) => `Skipped: ${message}`));
+      }
+      return plans;
+    }
+    const items = payload && !Array.isArray(payload) && typeof payload === "object" ? payload.plans : payload;
+    if (!Array.isArray(items) || !items.length) {
+      throw new Error("Plans file needs a non-empty list of plans.");
+    }
+    return items.map((item, index) => {
+      if (!item || typeof item !== "object" || Array.isArray(item)) {
+        throw new Error(`Plan ${index + 1} is not an object.`);
+      }
+      const name = String(item.name || "").trim();
+      if (!name) {
+        throw new Error(`Plan ${index + 1} needs a name.`);
+      }
+      return planRecord(name, item);
+    });
   }
 
   function solveLinear(matrix, vector) {
@@ -2110,7 +2747,12 @@
       households: householdsOf(filtered),
       household: household || "all",
       plans,
-      source: { format: intervalRows ? "nem12" : "csv", interval_rows: intervalRows, hourly: filtered.some(rowHasHour) },
+      source: {
+        format: intervalRows ? "nem12" : "csv",
+        interval_rows: intervalRows,
+        hourly: filtered.some(rowHasHour),
+        controlled: filtered.some((row) => row.controlled !== null && row.controlled !== undefined)
+      },
       tou: Boolean(tou),
       tou_applied: touApplied,
       touApplied,
@@ -2268,6 +2910,9 @@
     retier,
     fitTariff,
     touBucket,
+    looksLikeCdr,
+    cdrToPlan,
+    parsePlansPayload,
     demandSummary,
     addEvLoad,
     whatIfEv,
