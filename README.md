@@ -1,6 +1,6 @@
 # GridScope Studio
 
-![version](https://img.shields.io/badge/version-1.2.0-c6f35a)
+![version](https://img.shields.io/badge/version-1.2.1-c6f35a)
 
 **Live site:** [https://sebby1770.github.io/sql-r-energy-insights/](https://sebby1770.github.io/sql-r-energy-insights/)
 
@@ -31,7 +31,7 @@ make demo-py demo-nem12
 The CLI always prints a summary. For the NEM12 sample on a demand tariff ($0.35/kW/day), with a $9,000 battery quote and Victorian emission factors:
 
 ```text
-GridScope 1.2.0
+GridScope 1.2.1
 Source      NEM12 · 30-min intervals · 6408091234
 Records     8760
 Days        365
@@ -263,7 +263,7 @@ python3 -m gridscope data/sample_energy_upload.csv --state QLD
 ## Scenario links and offline use
 
 - **Copy scenario link** puts your tariff, demand, battery, EV, state and parsing settings into the URL fragment. It never includes your data. Anyone opening the link sees the same settings applied to their own file.
-- The Pages site registers a service worker that caches the studio and both samples, so it works with no connection after the first visit. `scripts/build_site.py` names the cache after a hash of the shipped files, so every deploy replaces it.
+- The Pages site registers a service worker that caches the studio and both samples, so it works with no connection after the first visit. `scripts/build_site.py` names the cache after a hash of the shipped files, so every deploy replaces it. Returning visitors see the cached copy first, so when a new deploy takes over an open page the studio shows a **new version is ready** banner with a Reload button. It never reloads on its own, so a loaded file is never lost.
 
 ## Unusual days
 

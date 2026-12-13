@@ -53,7 +53,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any, Iterable, Mapping
 
-VERSION = "1.2.0"
+VERSION = "1.2.1"
 
 DEFAULT_TARIFF: dict[str, Any] = {
     "peak": 0.40,

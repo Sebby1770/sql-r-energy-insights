@@ -72,10 +72,54 @@
 <script src="studio.js"></script>
 <script>
   // Offline support for the hosted studio only (reports opened from disk skip it).
+  //
+  // A returning visitor's page comes from the offline cache, so right after a
+  // deploy they see the previous version while the new worker installs. When
+  // that worker takes over a page that was already controlled, offer a reload.
+  // Never reload automatically: it would throw away a file they have loaded.
   if ("serviceWorker" in navigator && location.protocol.startsWith("http")) {
-    window.addEventListener("load", () => {
-      navigator.serviceWorker.register("sw.js").catch(() => {});
+    let controlled = Boolean(navigator.serviceWorker.controller);
+    navigator.serviceWorker.addEventListener("controllerchange", () => {
+      if (controlled) {
+        showUpdateBanner();
+      }
+      controlled = true; // first visit: the worker just claimed the page, nothing new to offer
     });
+    window.addEventListener("load", () => {
+      navigator.serviceWorker.register("sw.js").then((registration) => {
+        // Tabs left open for days still learn about deploys when refocused.
+        document.addEventListener("visibilitychange", () => {
+          if (document.visibilityState === "visible") {
+            registration.update().catch(() => {});
+          }
+        });
+      }).catch(() => {});
+    });
+  }
+
+  function showUpdateBanner() {
+    if (document.getElementById("update-banner")) {
+      return;
+    }
+    const banner = document.createElement("div");
+    banner.id = "update-banner";
+    banner.className = "update-banner";
+    banner.setAttribute("role", "status");
+    const message = document.createElement("span");
+    message.textContent = document.body.classList.contains("has-results")
+      ? "A new version of GridScope is ready. Reloading clears the file you loaded."
+      : "A new version of GridScope is ready.";
+    const reload = document.createElement("button");
+    reload.type = "button";
+    reload.textContent = "Reload";
+    reload.addEventListener("click", () => window.location.reload());
+    const later = document.createElement("button");
+    later.type = "button";
+    later.textContent = "Later";
+    later.addEventListener("click", () => banner.remove());
+    banner.append(message, reload, later);
+    document.body.appendChild(banner);
+    reload.focus({ preventScroll: true });
   }
 </script>
 </body>
