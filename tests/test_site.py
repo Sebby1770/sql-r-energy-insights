@@ -128,4 +128,5 @@ def test_site_offers_a_reload_when_a_new_deploy_takes_over(tmp_path):
     assert "registration.update()" in script and "visibilitychange" in script
     assert 'banner.id = "update-banner"' in script
     assert script.count("window.location.reload()") == 1  # only behind the Reload button
+    assert ".focus(" not in script  # never steal focus from a field being typed in
     assert ".update-banner" in (out / "studio.css").read_text(encoding="utf-8")

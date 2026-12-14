@@ -118,8 +118,9 @@
     later.textContent = "Later";
     later.addEventListener("click", () => banner.remove());
     banner.append(message, reload, later);
+    // Don't take focus: it appears seconds after a refocus, often mid-typing,
+    // and an Enter or Space aimed at a tariff field would reload the page.
     document.body.appendChild(banner);
-    reload.focus({ preventScroll: true });
   }
 </script>
 </body>
