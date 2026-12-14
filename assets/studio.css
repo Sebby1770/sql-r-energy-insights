@@ -608,6 +608,31 @@ button:disabled {
 .plan-notes ul { margin: 6px 0 0; padding-left: 16px; }
 .plan-notes li { margin: 2px 0; overflow-wrap: anywhere; }
 
+.update-banner {
+  position: fixed;
+  left: 50%;
+  bottom: 18px;
+  transform: translateX(-50%);
+  z-index: 50;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  max-width: min(640px, calc(100vw - 32px));
+  padding: 12px 16px;
+  border: 1px solid var(--phosphor);
+  border-radius: 16px;
+  background: var(--panel);
+  color: var(--ink);
+  box-shadow: var(--shadow);
+  font-size: 0.92rem;
+}
+.update-banner span { flex: 1 1 220px; }
+
+@media print {
+  .update-banner { display: none !important; }
+}
+
 .studio-tools .tariff-fit { grid-column: 1 / -1; }
 .tariff-fit h4 { margin: 0 0 6px; font-family: var(--display); }
 .tariff-fit-rates {

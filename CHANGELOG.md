@@ -2,6 +2,11 @@
 
 All notable changes to GridScope Studio are documented in this file.
 
+## [1.2.1] - 2026-12-14
+
+### Added
+- **"A new version is ready" prompt.** The offline studio serves returning visitors its cached copy first, so right after a deploy they saw the previous version once. When a new deploy's service worker takes over a page that was already open, a banner now offers **Reload**, with **Later** to dismiss. It never reloads on its own, because that would throw away a file you've loaded, and it says so when one is loaded. First visits never see it, and tabs left open check for updates when you switch back to them. Verified with a real deploy-while-open in the browser.
+
 ## [1.2.0] - 2026-12-07
 
 The real-plans release: compare actual retailer offers, published in the Consumer Data Right format, on your own data, and bill controlled-load hot water correctly.

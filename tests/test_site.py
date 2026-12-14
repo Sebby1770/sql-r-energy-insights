@@ -114,3 +114,19 @@ def test_service_worker_cache_name_tracks_site_content(tmp_path):
     build(out)
     (out / "studio.css").write_text("/* changed */", encoding="utf-8")
     assert site.stamp_service_worker(out) != first
+
+
+def test_site_offers_a_reload_when_a_new_deploy_takes_over(tmp_path):
+    out = tmp_path / "site"
+    subprocess.run([sys.executable, str(ROOT / "scripts" / "build_site.py"), "--out", str(out)], check=True,
+                   capture_output=True)
+    index = (out / "index.html").read_text(encoding="utf-8")
+    script = index[index.index("Offline support"):]
+    # Only a page that was already controlled gets the banner, and it never reloads by itself.
+    assert 'addEventListener("controllerchange"' in script
+    assert "let controlled = Boolean(navigator.serviceWorker.controller)" in script
+    assert "registration.update()" in script and "visibilitychange" in script
+    assert 'banner.id = "update-banner"' in script
+    assert script.count("window.location.reload()") == 1  # only behind the Reload button
+    assert ".focus(" not in script  # never steal focus from a field being typed in
+    assert ".update-banner" in (out / "studio.css").read_text(encoding="utf-8")

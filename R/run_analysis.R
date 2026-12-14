@@ -1,7 +1,7 @@
 #!/usr/bin/env Rscript
 
 APP_TITLE <- "GridScope Studio"
-VERSION <- "1.2.0"
+VERSION <- "1.2.1"
 
 # How a single total column is split when a file has no tier columns.
 ESTIMATED_TIER_SHARES <- list(peak = 0.44, shoulder = 0.34, offpeak = 0.22)
